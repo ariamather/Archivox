@@ -8,6 +8,8 @@
 
 [下载最新版本（Releases）](https://github.com/ariamather/Archivox/releases/latest) · [观看横屏宣传片 · 97 秒](assets/archivox-wide.mp4) · [观看竖屏宣传片 · 78 秒](assets/archivox-vertical.mp4) · [问题反馈（Issues）](https://github.com/ariamather/Archivox/issues)
 
+> *Source code coming soon.*
+
 ---
 
 ## 下载与安装
