@@ -1,0 +1,34 @@
+Copyright (c) 2026 ariamather. All rights reserved.
+
+Archivox Binary Distribution License
+
+1. Grant of Use
+   You are granted a free, non-exclusive, non-transferable license to download,
+   install, and use the prebuilt Archivox desktop and web distributions for
+   personal or commercial Minecraft building workflows.
+
+2. Restrictions
+   Except as required by applicable law or permitted by the licenses of included
+   third-party components (listed in NOTICE.md and the licenses/ directory), you
+   may not redistribute modified builds of Archivox as your own product, remove
+   copyright or third-party notices, or claim affiliation with Archivox.
+
+3. Sample Projects and Media
+   The sample .voxelproj files in examples/ may be opened, edited, and exported
+   freely in Archivox. Promotional videos and images in assets/ are provided for
+   documentation and preview of Archivox.
+
+4. Third-Party Components and Trademarks
+   Archivox includes third-party open-source software subject to their own
+   licenses; see NOTICE.md and licenses/. Minecraft is a trademark of Mojang AB
+   and Microsoft Corporation. Archivox is an independent tool and is not
+   affiliated with or endorsed by Mojang or Microsoft.
+
+5. Disclaimer of Warranty
+   THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+   IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+   FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+   AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+   LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+   OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+   SOFTWARE.
