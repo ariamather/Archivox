@@ -6,7 +6,7 @@
 
 [![钟楼茶坊完整工作流的东南侧视图，点击观看横屏宣传片](assets/archivox-film.jpg)](assets/archivox-wide.mp4)
 
-[下载最新版本（Releases）](https://github.com/ariamather/Archivox/releases/latest) · [观看横屏宣传片 · 97 秒](assets/archivox-wide.mp4) · [观看竖屏宣传片 · 78 秒](assets/archivox-vertical.mp4) · [问题反馈（Issues）](https://github.com/ariamather/Archivox/issues)
+[下载最新版本（Releases）](https://github.com/ariamather/Archivox/releases/latest) · [观看 1 分钟上手教程 · 62 秒](assets/archivox-tutorial.mp4) · [观看横屏宣传片 · 97 秒](assets/archivox-wide.mp4) · [观看竖屏宣传片 · 78 秒](assets/archivox-vertical.mp4) · [问题反馈（Issues）](https://github.com/ariamather/Archivox/issues)
 
 > *Source code coming soon.*
 
@@ -43,8 +43,13 @@
 
 ## 第一次接入 Agent（本地 MCP）
 
+[![Archivox 2.0 四步接入 AI 造建筑实机上手教程，点击观看（62 秒）](assets/archivox-tutorial.jpg)](assets/archivox-tutorial.mp4)
+
+> [观看 1 分钟上手教程（工业蒸汽电厂示例 · 62 秒）](assets/archivox-tutorial.mp4) · [下载教程电厂工程 (power-plant.voxelproj)](examples/power-plant.voxelproj)
+
 1. 打开对应平台的 Archivox 桌面客户端。可以先用自带的起始工程，也可以在「导入」中打开上面的示例 `.voxelproj` 或自己的 `.schem`。
 2. 在右侧 **Agent → 本地 MCP** 点击「**授权 4 小时并复制**」。桌面端会自动启动本机 MCP 中继，并将 `/mcp` 地址、临时 Bearer 凭据和接入提示语复制到剪贴板；粘贴给你信任的 Agent 客户端（如 Claude Code、Codex、Cursor 等），并在 5 分钟内完成首次连接。
+   - **首次接入提示**：直接贴入链接码时，Agent 通常会提示当前会话无法热加载新服务——直接让 AI 帮你把 MCP 服务写入当前的配置文件，按提示重启客户端后即可连通，之后用自然语言对话就能建造。
    - 若客户端不支持自定义 Header，可点击「**改用 OAuth 配对码**」，在客户端授权页输入短码并核对工程名称与权限。
    - 授权从签发起固定 4 小时有效；在工作台点击「断开」或关闭窗口后凭据会立即失效。
 3. 如客户端需手动添加 MCP 服务，传输类型选择 **Streamable HTTP**，填入面板显示的本地 `/mcp` 地址。连接后先让 Agent 读出工程名称、尺寸和方块数。
