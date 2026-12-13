@@ -1,0 +1,220 @@
+@import "./editor/build-stage.css";
+
+:root {
+  font-family: Geist, "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+  color: #222;
+  background: #fff;
+  color-scheme: light;
+  font-synthesis: none;
+  --ink: #222;
+  --muted: #747474;
+  --border: #e6e6e6;
+  --surface: #f4f4f4;
+  --accent: #3f655d;
+  --accent-surface: #e8efec;
+  --gutter: 32px;
+  --details-width: 264px;
+  --agent-width: 340px;
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; min-width: 320px; }
+:where(button, input, textarea) { font: inherit; }
+:where(button) {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  min-height: 31px; padding: 0 10px; border: 1px solid var(--border);
+  border-radius: 8px; background: #fff; color: var(--ink);
+  font-size: 12px; white-space: nowrap; cursor: pointer;
+}
+:where(button):hover:not(:disabled) { background: #eee; }
+:where(button):disabled { opacity: .42; cursor: default; }
+:where(button, input, textarea, summary, canvas):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+button.primary { color: #fff; background: #222; border-color: #222; font-weight: 650; }
+button.primary:hover:not(:disabled) { background: #3a3a3a; }
+:where(input:not([type=range], [type=checkbox], [type=file])) {
+  color: inherit; background: #fff; border: 1px solid var(--border); border-radius: 7px;
+  padding: 5px 8px; min-height: 30px;
+}
+input[type=range], input[type=checkbox] { accent-color: var(--accent); }
+.studio-icon { display: block; width: 16px; height: 16px; flex: 0 0 auto; }
+h1, h2, p { margin: 0; }
+.subtle { color: var(--muted); line-height: 1.55; font-size: 12px; }
+.icon-button { padding: 0; min-width: 30px; min-height: 30px; }
+.workspace-toolbar {
+  flex: 0 0 50px; padding: 0 var(--gutter); display: grid;
+  grid-template-columns: 1fr minmax(0, max-content) 1fr; align-items: start; column-gap: 8px; padding-top: 8px;
+}
+.panel-toggle { min-height: 32px; min-width: 72px; background: transparent; border-color: var(--border); justify-self: start; border-radius: 10px; font-size: 13px; }
+.panel-toggle[aria-pressed=true] { border-color: transparent; background: var(--surface); }
+.agent-toggle-row { position: absolute; right: 0; top: -42px; }
+.workspace {
+  flex: 1; min-height: 0; margin: 0 var(--gutter) 16px;
+  display: grid; grid-template-columns: minmax(0, 1fr); position: relative;
+}
+.workspace.with-details { grid-template-columns: var(--details-width) minmax(0, 1fr); gap: 16px; }
+.studio-stage {
+  --visible-agent-width: 0px;
+  display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; min-height: 0;
+  position: relative;
+}
+.with-agent .studio-stage { --visible-agent-width: var(--agent-width); grid-template-columns: minmax(0, 1fr) var(--agent-width); }
+.agent-drawer { min-width: 0; min-height: 0; overflow: hidden; background: var(--surface); border-radius: 0 12px 12px 0; }
+.plan { width: 100%; height: 100%; position: relative; }
+.plan-canvas { display: block; width: 100%; height: 100%; touch-action: none; cursor: crosshair; }
+.plan-canvas.tool-pan { cursor: grab; }
+.plan-canvas.tool-pan:active { cursor: grabbing; }
+.plan .zoom, .plan .orientation {
+  position: absolute; display: flex; color: #545e5a; background: #ffffffed;
+  border: 1px solid #e0e5e1; border-radius: 8px; font: 10px ui-monospace, monospace;
+}
+.plan .zoom { right: 13px; top: 13px; padding: 2px; }
+.plan .zoom button { border: 0; background: transparent; min-height: 25px; padding: 0 7px; }
+.plan .orientation { right: 13px; top: 52px; padding: 6px 8px; gap: 8px; pointer-events: none; }
+.plan .orientation b { font-weight: 400; }
+
+.inline-error { border: 1px solid #e5c3bd; background: #fff4f1; color: #863b30; border-radius: 7px; padding: 8px; font-size: 12px; }
+
+.modal {
+  --modal-width: 440px;
+  --modal-gutter: clamp(12px, 3vw, 24px);
+  --modal-padding: clamp(14px, 4vw, 24px);
+  position: fixed; inset: 0; margin: auto;
+  width: min(var(--modal-width), calc(100% - 2 * var(--modal-gutter)));
+  max-width: none; max-height: calc(100dvh - 2 * var(--modal-gutter));
+  padding: 0; overflow: hidden;
+  border: 1px solid #dfe4e0; border-radius: 14px; background: #fff; color: var(--ink);
+  box-shadow: 0 18px 68px #202e2733;
+}
+.modal[open] { display: flex; flex-direction: column; }
+.modal::backdrop { background: #27312b48; }
+.modal > header {
+  display: flex; flex: none; align-items: center; justify-content: space-between; gap: 12px;
+  padding: 12px var(--modal-padding); border-bottom: 1px solid var(--border);
+}
+.modal h2 { font-size: 17px; line-height: 1.4; overflow-wrap: anywhere; }
+.modal > header button { flex: none; font-size: 17px; }
+.modal-content {
+  display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: 14px;
+  min-height: 0; padding: 16px var(--modal-padding) var(--modal-padding);
+  overflow: auto; overscroll-behavior: contain;
+}
+.modal-content > p { line-height: 1.55; overflow-wrap: anywhere; }
+.modal form { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
+.modal-actions { display: flex; align-items: center; justify-content: end; flex-wrap: wrap; gap: 8px; }
+.modal-actions > :is(button, a) { min-height: 36px; max-width: 100%; white-space: normal; }
+.modal-footer { padding-top: 12px; border-top: 1px solid var(--border); }
+.form-label { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; font-size: 13px; }
+.form-label > :is(input, select) { width: 100%; min-width: 0; min-height: 36px; }
+.picker { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; overflow-y: auto; }
+.picker button { min-height: 38px; min-width: 0; justify-content: start; }
+.picker button:focus-visible { outline-offset: -3px; }
+.picker button span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; text-align: left; }
+.picker small { flex: none; color: var(--muted); }
+@container (max-width: 637px) {
+  .editor .build-zoom { bottom: var(--compact-zoom-bottom, 58px); }
+}
+@media (max-width: 1160px) {
+  :root { --gutter: 22px; --details-width: 210px; --agent-width: 294px; }
+  .with-details.with-agent .editor { --compact-zoom-bottom: 14px; }
+  .with-details.with-agent .editor-overlays { bottom: 48px; }
+  .with-details.with-agent .canvas-toolbar .dock-label { display: none; }
+}
+@media (max-width: 970px) {
+  :root { --gutter: 14px; --details-width: 180px; --agent-width: 245px; }
+  .workspace.with-details { gap: 8px; }
+  .details-panel { padding-inline: 6px; }
+}
+@media (max-width: 830px) {
+  :root { --gutter: 16px; }
+  .app { min-height: 100dvh; height: auto; }
+  .app-header { flex-basis: 48px; padding-inline: 12px; }
+  .workspace-toolbar { flex-basis: 54px; padding-top: 12px; }
+  .workspace, .workspace.with-details { display: block; flex: none; }
+  .studio-stage { display: flex; flex-direction: column; }
+  .editor { height: clamp(330px, 56.64dvh, 540px); flex: none; }
+  .workspace .editor { --compact-zoom-bottom: 8px; }
+  .with-agent .editor { border-radius: 12px; }
+  .details-panel {
+    position: absolute; z-index: 5; top: 0; left: 0; width: min(100%, 264px);
+    max-height: clamp(328px, calc(56.64dvh - 2px), 538px);
+    padding: 6px 12px 12px; border-radius: 12px 0 10px 0; box-shadow: 0 8px 20px #2221;
+  }
+  .editor-overlays { position: static; margin-top: 29px; min-height: 40px; }
+  .canvas-toolbar { padding: 4px; border-color: var(--border); }
+  .canvas-toolbar .dock-label { display: none; }
+  .agent-toggle-row { position: static; display: flex; justify-content: end; margin: 14px 0 10px; }
+  .agent-drawer { height: 380px; border-radius: 12px; }
+}
+@media (max-width: 570px) {
+  .workspace-toolbar { grid-template-columns: auto minmax(0, 1fr); }
+  .panel-toggle { min-width: 36px; padding: 0 6px; }
+  .panel-toggle span { display: none; }
+  .toolbar-group button { min-width: 26px; min-height: 30px; padding-inline: 4px; }
+}
+@media (max-width: 390px) {
+  .canvas-toolbar { gap: 2px; }
+  .toolbar-group + .toolbar-group { margin-left: 2px; padding-left: 3px; }
+}
+@media (max-width: 360px) {
+  .toolbar-group button { min-width: 24px; }
+}
+
+.workflow-workspace .studio-stage {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  isolation: isolate;
+}
+.workflow-workspace.with-agent .studio-stage {
+  grid-template-columns: minmax(0, 1fr) var(--agent-width);
+}
+.workflow-workspace .workflow-board {
+  position: relative;
+  grid-area: 1 / 1;
+  inset: auto;
+  width: auto;
+  height: 100%;
+  min-height: 0;
+  max-height: none;
+  box-sizing: border-box;
+}
+.workflow-workspace .editor { grid-area: 1 / 1; }
+.workflow-workspace .agent-drawer { grid-column: -2 / -1; grid-row: 1; }
+.workflow-workspace .editor-overlays { display: none; }
+.workflow-workspace:not(.workflow-split) .editor { visibility: hidden; }
+.workflow-workspace.workflow-split .studio-stage {
+  grid-template-columns: minmax(0, 3fr) minmax(260px, 2fr);
+  gap: 8px;
+}
+.workflow-workspace.workflow-split.with-agent .studio-stage {
+  grid-template-columns: minmax(0, 3fr) minmax(200px, 2fr) var(--agent-width);
+}
+.workflow-workspace.workflow-split .editor {
+  grid-area: 1 / 2;
+  border-radius: 12px;
+}
+@media (max-width: 1050px) and (min-width: 831px) {
+  .workflow-workspace.workflow-split.with-agent .studio-stage,
+  .workflow-workspace.workflow-split.with-details .studio-stage {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 3fr) minmax(180px, 2fr);
+  }
+  .workflow-workspace.workflow-split.with-agent .studio-stage { grid-template-columns: minmax(0, 1fr) var(--agent-width); }
+  .workflow-workspace.workflow-split:is(.with-details, .with-agent) .editor { grid-area: 2 / 1; }
+  .workflow-workspace.workflow-split.with-agent .agent-drawer { grid-area: 1 / 2 / 3 / 3; }
+}
+@media (max-width: 830px) {
+  .workflow-workspace .studio-stage,
+  .workflow-workspace.with-agent .studio-stage,
+  .workflow-workspace.workflow-split .studio-stage,
+  .workflow-workspace.workflow-split.with-agent .studio-stage {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(330px, calc(100dvh - 155px));
+    grid-auto-rows: auto;
+    gap: 8px;
+  }
+  .workflow-workspace .editor { height: 100%; }
+  .workflow-workspace.workflow-split .editor { grid-area: 2 / 1; height: clamp(300px, 46dvh, 500px); }
+  .workflow-workspace .agent-toggle-row { grid-row: auto; margin: 0; }
+  .workflow-workspace .agent-drawer { grid-area: auto / 1; }
+}

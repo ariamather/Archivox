@@ -1,0 +1,32 @@
+{
+  "tools": {
+    "workflow.get": "read",
+    "workflow.create": "durable",
+    "workflow.step": "durable",
+    "workflow.view": "read",
+    "workflow.attach_reference": "durable"
+  },
+  "viewBinding": [
+    {
+      "when": {
+        "field": "stage",
+        "present": true
+      },
+      "fields": {
+        "runId": "runId",
+        "stage": "stage",
+        "kind": "kind",
+        "refId": "refId",
+        "guideId": "guideId",
+        "checkId": "checkId",
+        "packetId": "packetId"
+      }
+    },
+    {
+      "fields": {
+        "candidateId": "candidateId",
+        "viewId": "viewId"
+      }
+    }
+  ]
+}

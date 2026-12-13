@@ -1,0 +1,4 @@
+node_modules/
+dist/
+.DS_Store
+/tests/studio/browser-agent-export.schem

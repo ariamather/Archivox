@@ -1,0 +1,27 @@
+.workflow-board .workflow-card-config {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 7px;
+  width: fit-content;
+  max-width: 100%;
+  border-color: #b9cec7;
+  background: #f3f8f6;
+  color: #284e43;
+}
+.workflow-card-config small { color: #39594f; font-size: 11px; }
+.workflow-drawer-views, .workflow-guidance-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.workflow-drawer-views { padding-block: 3px 7px; border-bottom: 1px solid var(--workflow-border); }
+.workflow-guidance-editor { padding-block: 7px; }
+.workflow-board .workflow-guidance-editor > fieldset { gap: 8px; }
+.workflow-guidance-editor .workflow-byte-meter { text-align: end; margin-block-start: -6px; }
+.workflow-guidance-total { display: grid; grid-template-columns: 1fr auto; align-items: baseline; gap: 4px 8px; }
+.workflow-guidance-total progress { grid-column: 1 / -1; width: 100%; height: 8px; accent-color: var(--workflow-accent); }
+.workflow-guidance-total [data-invalid="true"] + progress { accent-color: #952e21; }
+.workflow-guidance-editor [data-invalid="true"] { color: #952e21; }
+.workflow-guidance-editor .skill-mounts, .workflow-guidance-total {
+  border-top: 1px solid var(--workflow-border);
+  padding-block-start: 6px;
+}
+.workflow-guidance-conflict { padding: 7px; border-inline-start: 3px solid #a77d29; background: #fbf3e1; }
+.workflow-guidance-conflict pre { white-space: pre-wrap; overflow-wrap: anywhere; }

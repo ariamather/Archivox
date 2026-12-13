@@ -1,0 +1,45 @@
+.workflow-node-description { color: #354e50; }
+.workflow-node-description strong { color: #233b3e; }
+.workflow-plan-brief { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.workflow-preview-count { color: #53686b; font-size: 11px; }
+.workflow-preview-scroll {
+  max-block-size: 108px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+.workflow-palette-preview, .workflow-guide-preview, .workflow-candidate-preview { display: grid; gap: 4px; min-width: 0; }
+.workflow-swatches { display: flex; gap: 3px; align-items: center; min-width: 0; }
+.workflow-swatch {
+  display: block;
+  flex: 0 1 22px;
+  min-width: 10px;
+  height: 18px;
+  border: 1px solid #20373930;
+  border-radius: 4px;
+}
+.workflow-swatch[data-missing-tone] { background-image: repeating-linear-gradient(135deg, #e6eceb 0 4px, #f7f9f9 4px 8px); }
+.workflow-guide-sketch {
+  display: block;
+  width: 100%;
+  height: 60px;
+  object-fit: contain;
+  border: 1px solid #d5e2e4;
+  border-radius: 5px;
+  background-color: #f0f7f7;
+  background-image: radial-gradient(#cbdadb 1px, transparent 1px);
+  background-size: 8px 8px;
+}
+.workflow-guide-picker { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px; }
+.workflow-guide-preview button, .workflow-candidate-preview button { justify-self: start; }
+.workflow-candidate-counts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; }
+.workflow-candidate-counts span {
+  display: grid;
+  text-align: center;
+  padding: 3px 1px;
+  background: #edf4f2;
+  border-radius: 4px;
+  color: #3e585b;
+  font-size: 11px;
+}
+.workflow-candidate-counts strong { color: #234f4a; font-size: 14px; font-variant-numeric: tabular-nums; }

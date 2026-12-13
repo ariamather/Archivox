@@ -1,0 +1,23 @@
+{
+  "current": {
+    "builtin:plan-primitives-guide": "2d314f9080c40ac187192ae6062af85f1a1175cd2551ec073d14237416841a12",
+    "builtin:build-primitives-guide": "ab2340ccc1ccd70027c8345d5d9e6b5bee00b2e1c79a29e0ef52524e542b945c"
+  },
+  "historical": {
+    "builtin:build-primitives-guide": "c7142ed05028c1e7237cfbbd5b0c8600de6f9c0ee18ddc7b8cb850ebf87ab4e6"
+  },
+  "historicalVersions": [
+    {
+      "skillId": "builtin:build-primitives-guide",
+      "contentHash": "c7142ed05028c1e7237cfbbd5b0c8600de6f9c0ee18ddc7b8cb850ebf87ab4e6"
+    },
+    {
+      "skillId": "builtin:plan-primitives-guide",
+      "contentHash": "2bfd18c8aba7f8f32387839b40e1fb095164967d884837b2e0b8ee8976578899"
+    },
+    {
+      "skillId": "builtin:build-primitives-guide",
+      "contentHash": "460c1d41ac980a575f53bdcaeb1998c8f568df54cc97bc81de09625a56b101e2"
+    }
+  ]
+}

@@ -1,0 +1,20 @@
+[
+  {
+    "skillId": "builtin:build-primitives-guide",
+    "name": "建筑原语组合与细化指南",
+    "description": "按需查施工原语，组合交通、壳体、曲面与装饰，并核对开洞许可和净空。",
+    "content": "# 建筑原语组合与细化\n\n先查 L2 能力路由表。楼梯用 `program.capabilities({ topic: \"circulation\" })`；放样、屋顶和悬岛查 `shells`，曲线查 `curves`，表面肌理查 `surface`。需要完整模板时按 `id` 调 `program.example`。\n\n1. 立面开间、环形柱列和左右镜像用 `voxel.transformed({ yaw, mirrorX })` 复用构件。用有界弧长表等距采样，避免椭圆长轴处拥挤；门洞与转角按闭区间避让。\n2. 直向拱桥从两岸对称调用两段 `voxel.stairRun(..., { mode: \"slab_ramp\" })`，在拱顶对接。桥墩接地，护栏沿桥面连续。\n3. 外贴装饰券、直墙多跨拱和城垛复用 `voxel.arch`，按等距开间循环排布。\n4. 石垣用 `voxel.replaceWhere({ clusterSize, seed })` 形成成簇纹理，减少零散花斑；曲面字模可在施工期按周界 UV 分块。\n5. 檐下藏灯和贴壳饰件直接消费 `fieldShell` 的 `soffit` 檐底面，或用 `voxel.guide(id).pointAt(y, angleDeg)` 定位，避免逐列向上盲搜第一个非空气块。\n6. 多瓣或星形截面用等顶点、同绕序多边形 `loft`；肋拱顶用同一高度控制网格同时驱动顶壳与肋条。\n\n中小尺度屋面和斜坡先评估 `finish: { mode: \"forms\" }`。用 `@role.stairs` / `@role.slab` 表达过渡，保留受保护的不透光全块背衬，开启 `autoConnect` 自动收口拐角。避免靠放大建筑磨平一格锯齿。\n\n`stairRun` 遇阻时按报错坐标复查净空，调整路径或显式声明 `carve: { apertureId }`。严禁用 `set air` 强拆锁定壳。能在 `loft` 或 `fieldShell` 生成时直接预留的洞，应随壳体成形。"
+  },
+  {
+    "skillId": "builtin:plan-primitives-guide",
+    "name": "规划导引与交通布局指南",
+    "description": "为体量、跨层交通和有意开口提供可直接交给施工节点的规划导引。",
+    "content": "# 规划导引与交通布局\n\n- 扭转、收腰或变截面塔楼优先声明 `WorkflowGuide.loftProfile`。沿高度布置连续的椭圆截面，用中心、半径和旋转角表达体量变化；加密转折附近的控制截面，让施工能复用曲面导引。避免用纯方盒替代截面。\n- 室内跨层楼梯先规划通行方向、层间落点和上方净空。在规划阶段为穿越楼板或锁定壳的位置划出 `aperture` 许可洞，沿整个楼梯通行范围留出净空。用 `walkable delivery` 写明可达入口及各层目标，让施工能逐层核对连通性。\n- 屋顶穿出上层楼体的位置，以及天窗、城门和水道入口，都应显式预留开口边界。对齐开口与对应体量、楼层标高及通行方向，明确哪些边界保留为壳体。\n- 保持 `guide.boxes` 的并集连续覆盖轮廓包络，尤其检查变截面过渡和相邻导引的交接处。提交前核对许可洞、入口与各层落点是否都落在预期导引上，再把导引交给施工节点。"
+  },
+  {
+    "skillId": "builtin:build-primitives-guide",
+    "name": "建筑原语组合与细化指南",
+    "description": "按需查施工原语，组合交通、壳体、曲面与装饰，并核对开洞许可和净空。",
+    "content": "# 建筑原语组合与细化\n\n自由预览与工作流施工任务共用 scoped_v2 原语。自由预览可从 `program.example` 的 `standalone_plot` 开始。先查 L2 能力路由表。坐标和局部变换查 `core`，楼梯查 `circulation`，放样、屋顶和悬岛查 `shells`，曲线查 `curves`，表面肌理查 `surface`。用 `program.capabilities({ topic })` 获取签名和参数，用 `program.example({ id })` 获取带导引与材料的示例。\n\n1. 立面开间、环形柱列和左右镜像用 `voxel.transformed(origin, options, callback)` 复用构件，在 `options` 里设置 `yaw` 和 `mirrorX`。用有界弧长表等距采样，避免椭圆长轴处拥挤；门洞与转角按闭区间避让。\n2. 直向拱桥从两岸对称用 `voxel.stairRun(path, options)` 分别构造两段 `mode: \"slab_ramp\"` 坡道，在拱顶对接。桥墩接地，护栏沿桥面连续。\n3. 外贴装饰券、直墙多跨拱和城垛复用 `voxel.arch`，按等距开间循环排布。\n4. 石垣用 `voxel.replaceWhere(target, rules, options)` 形成成簇纹理，在 `options` 里设定 `clusterSize` 与 `seed`，减少零散花斑；曲面字模可在施工期按周界 UV 分块。\n5. 用 `voxel.fieldShell(source, options)` 构造屋面，用 `faces.soffit` 为檐底选材。檐下藏灯和贴壳饰件可按既有几何坐标定位；有椭圆剖面导引时也可用 `voxel.guide(id).pointAt(y, angleDeg)` 定位。\n6. 多瓣或星形截面用等顶点、同绕序多边形 `voxel.loft`；肋拱顶用同一高度控制网格同时驱动顶壳与肋条。\n\n中小尺度屋面和斜坡先评估 `finish: { mode: \"forms\" }`。用 `@role.stairs` / `@role.slab` 表达过渡，保留受保护的不透光全块背衬，按需为候选请求设置 `autoConnect`，让可写且属于本次施工的邻接方块自动收口。避免靠放大建筑磨平一格锯齿。\n\n`voxel.stairRun` 遇阻时按报错坐标复查净空，调整路径或显式声明 `carve: { apertureId }`，并核对当前施工节点具备对应许可。锁定壳只按工作流的开洞许可改动。能在 `voxel.loft` 或 `voxel.fieldShell` 生成时直接预留的洞，应随壳体成形。"
+  }
+]

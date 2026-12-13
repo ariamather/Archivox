@@ -1,0 +1,25 @@
+modLoader = "javafml"
+loaderVersion = "[47,)"
+license = "MIT"
+[[mods]]
+modId = "voxelregistryprobe"
+version = "1"
+displayName = "Archivox registry probe"
+[[dependencies.voxelregistryprobe]]
+modId = "create"
+mandatory = true
+versionRange = "[6.0.8]"
+ordering = "AFTER"
+side = "BOTH"
+[[dependencies.voxelregistryprobe]]
+modId = "minecraft"
+mandatory = true
+versionRange = "[1.20.1]"
+ordering = "NONE"
+side = "BOTH"
+[[dependencies.voxelregistryprobe]]
+modId = "forge"
+mandatory = true
+versionRange = "[47.4.28]"
+ordering = "NONE"
+side = "BOTH"

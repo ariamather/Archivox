@@ -1,0 +1,13 @@
+{
+  "skillFileBytes": 65536,
+  "skillContentBytes": 16384,
+  "skillNameBytes": 128,
+  "skillIdBytes": 128,
+  "skillDescriptionBytes": 240,
+  "instructionBytes": 4096,
+  "mountedSkills": 4,
+  "guidanceBytes": 24576,
+  "librarySkills": 64,
+  "libraryContentBytes": 524288,
+  "pinnedSkillVersions": 256
+}

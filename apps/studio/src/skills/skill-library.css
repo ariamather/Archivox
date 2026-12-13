@@ -1,0 +1,35 @@
+.skill-library {
+  box-sizing: border-box;
+  width: min(560px, 92vw);
+  max-height: 80dvh;
+  overflow: auto;
+  overscroll-behavior: contain;
+  border: 1px solid #a6beb2;
+  border-radius: 10px;
+  padding: 16px;
+  color: #253e35;
+  background: #fff;
+  box-shadow: 0 10px 50px #203c3530;
+}
+.skill-library::backdrop { background: #17362b63; }
+.skill-library > header { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.skill-library > header h3 { margin: 0; }
+.skill-library fieldset { display: grid; gap: 8px; min-width: 0; margin: 0; border: 0; padding: 0; }
+.skill-library-actions, .skill-library-drop { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.skill-library-drop { padding: 12px; margin-top: 8px; border: 1px dashed #7fa292; border-radius: 5px; }
+.skill-library-entry { border: 1px solid #d6e0da; border-radius: 5px; padding: 8px; overflow-wrap: anywhere; }
+.skill-library-editor label { display: grid; gap: 3px; min-width: 0; }
+.skill-library-editor textarea { resize: vertical; }
+.skill-library-problem { color: #952e21; }
+.skill-pin-list { display: grid; gap: 5px; padding-inline-start: 23px; margin: 0; }
+.skill-pin-list li { border: 1px solid #d6e0da; border-radius: 5px; padding: 6px; overflow-wrap: anywhere; }
+.skill-preview pre {
+  font: 12px/1.55 ui-monospace, monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-block-size: 16rem;
+  overflow: auto;
+  background: #f2f5f3;
+  border-radius: 4px;
+  padding: 7px;
+}

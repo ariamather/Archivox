@@ -1,0 +1,22 @@
+{
+  "identifier": "studio-main",
+  "description": "Local Archivox workbench access to the project library, file dialogs, and its credential namespace.",
+  "windows": ["main"],
+  "permissions": [
+    "allow-library-get",
+    "allow-library-list",
+    "allow-library-commit",
+    "allow-library-save-workflow-view",
+    "allow-library-guidance",
+    "allow-voxel-open-file",
+    "allow-voxel-next-startup-resource",
+    "allow-voxel-save-file",
+    "allow-provider-credential-status",
+    "allow-provider-credential-set",
+    "allow-provider-credential-delete",
+    "allow-provider-prepare",
+    "allow-provider-propose",
+    "allow-provider-cancel",
+    "allow-relay-start"
+  ]
+}

@@ -1,0 +1,798 @@
+{
+  "projections": [
+    {
+      "profile": "materialOnly",
+      "selection": true,
+      "only": [
+        "edit_preview"
+      ]
+    },
+    {
+      "profile": "materialOnly",
+      "selection": false,
+      "only": [],
+      "excludes": ["edit_material", "workflow.get"]
+    },
+    {
+      "profile": "general",
+      "selection": false,
+      "includes": [
+        "scene_state",
+        "edit_cells",
+        "navigation.redstone",
+        "inbox.post",
+        "project.upload_chunk"
+      ],
+      "excludes": [
+        "edit_material",
+        "template.read",
+        "scene_direction",
+        "scene_custom",
+        "inbox.images",
+        "construction.preview_operations",
+        "workflow.get",
+        "workflow.step"
+      ]
+    },
+    {
+      "profile": "general",
+      "selection": true,
+      "allowImages": true,
+      "allowBuildOperations": true,
+      "includes": [
+        "edit_material",
+        "template.preview",
+        "construction.preview_operations",
+        "scene_custom",
+        "inbox.images",
+        "inbox.post"
+      ],
+      "excludes": [
+        "workflow.step",
+        "edit_commit"
+      ]
+    },
+    {
+      "profile": "general",
+      "selection": true,
+      "allowImages": true,
+      "usedView": true,
+      "includes": [
+        "inbox.images",
+        "scene_state"
+      ],
+      "excludes": [
+        "scene_direction",
+        "scene_custom",
+        "scene_viewport"
+      ]
+    },
+    {
+      "profile": "reviewOnly",
+      "allowImages": true,
+      "allowBuildOperations": true,
+      "includes": [
+        "scene_box",
+        "scene_custom",
+        "project.export",
+        "navigation.redstone"
+      ],
+      "excludes": [
+        "construction.preview_operations",
+        "edit_commit",
+        "inbox.post",
+        "project.upload_chunk",
+        "navigation.walk",
+        "construction.set_selection",
+        "workflow.get",
+        "workflow.step"
+      ]
+    },
+    {
+      "profile": "workflow",
+      "allowImages": true,
+      "includes": [
+        "workflow.get",
+        "workflow.step",
+        "workflow.attach_reference",
+        "workflow.view",
+        "materials.gradient",
+        "scene_parts"
+      ],
+      "excludes": [
+        "workflow.create",
+        "inbox.post",
+        "project.upload_chunk",
+        "scene_custom",
+        "edit_cells"
+      ]
+    },
+    {
+      "profile": "workflow",
+      "allowImages": false,
+      "includes": [
+        "workflow.get",
+        "workflow.step",
+        "program.capabilities",
+        "program.example"
+      ],
+      "excludes": [
+        "workflow.view",
+        "workflow.create",
+        "inbox.images",
+        "program.preview"
+      ]
+    }
+  ],
+  "calls": [
+    {
+      "profile": "general",
+      "name": "domain_call",
+      "args": {
+        "domain": "program",
+        "action": "preview",
+        "args": {
+          "code": "voxel.scope(\"plot\", () => voxel.block(0,0,0,\"minecraft:stone\"))",
+          "label": "Stone sample",
+          "opId": "sample",
+          "guards": { "projectId": "p", "revision": 3, "contextRevision": 2 }
+        }
+      },
+      "effect": "stage",
+      "dispatch": "stage",
+      "parallel": false,
+      "confirm": false,
+      "valid": true,
+      "leaf": "program.preview"
+    },
+    {
+      "profile": "general",
+      "name": "domain_call",
+      "args": {
+        "domain": "program",
+        "action": "preview",
+        "args": {
+          "code": "voxel.block(0,0,0,\"minecraft:stone\")",
+          "label": "Stone sample",
+          "opId": "sample",
+          "guards": { "projectId": "p", "revision": 3, "contextRevision": 2, "caller": "user" }
+        }
+      },
+      "effect": "stage",
+      "parallel": false,
+      "valid": false,
+      "leaf": "program.preview"
+    },
+    {
+      "profile": "materialOnly",
+      "selection": true,
+      "name": "edit_preview",
+      "args": {
+        "fromBlockId": "minecraft:stone",
+        "toBlockId": "minecraft:oak_planks"
+      },
+      "effect": "stage",
+      "parallel": false,
+      "confirm": false,
+      "valid": true,
+      "leaf": "edit_material"
+    },
+    {
+      "profile": "materialOnly",
+      "selection": true,
+      "name": "edit_preview",
+      "args": {
+        "fromBlockId": "invalid",
+        "toBlockId": "minecraft:oak_planks"
+      },
+      "effect": "stage",
+      "parallel": false,
+      "valid": false,
+      "leaf": "edit_material"
+    },
+    {
+      "profile": "materialOnly",
+      "selection": true,
+      "name": "edit_preview",
+      "args": {
+        "fromBlockId": "minecraft:stone",
+        "toBlockId": "minecraft:oak_planks",
+        "guards": {
+          "projectId": "spoofed",
+          "revision": 0,
+          "contextRevision": 0,
+          "selectionRevision": 0
+        }
+      },
+      "effect": "stage",
+      "parallel": false,
+      "valid": false,
+      "leaf": "edit_material"
+    },
+    {
+      "profile": "general",
+      "name": "domain_call",
+      "args": {
+        "domain": "navigation",
+        "action": "redstone",
+        "args": {
+          "action": "status"
+        }
+      },
+      "effect": "read",
+      "parallel": true,
+      "confirm": false,
+      "valid": true,
+      "leaf": "navigation.redstone"
+    },
+    {
+      "profile": "general",
+      "name": "domain_call",
+      "args": {
+        "domain": "navigation",
+        "action": "redstone",
+        "args": {
+          "action": "step",
+          "ticks": 20,
+          "opId": "fixture",
+          "guards": {
+            "projectId": "project",
+            "revision": 0,
+            "contextRevision": 0
+          }
+        }
+      },
+      "effect": "session",
+      "parallel": false,
+      "valid": true,
+      "leaf": "navigation.redstone"
+    },
+    {
+      "profile": "reviewOnly",
+      "name": "domain_call",
+      "args": {
+        "domain": "navigation",
+        "action": "redstone",
+        "args": {
+          "action": "step",
+          "ticks": 20,
+          "opId": "fixture",
+          "guards": {
+            "projectId": "project",
+            "revision": 0,
+            "contextRevision": 0
+          }
+        }
+      },
+      "effect": "session",
+      "parallel": false,
+      "valid": false,
+      "leaf": "navigation.redstone"
+    },
+    {
+      "profile": "reviewOnly",
+      "name": "domain_call",
+      "args": {
+        "domain": "navigation",
+        "action": "redstone",
+        "args": {
+          "action": "status"
+        }
+      },
+      "effect": "read",
+      "parallel": true,
+      "valid": true,
+      "leaf": "navigation.redstone"
+    },
+    {
+      "profile": "general",
+      "name": "domain_call",
+      "args": {
+        "domain": "project",
+        "action": "upload_chunk",
+        "args": {
+          "uploadId": "batch",
+          "index": 0,
+          "total": 1,
+          "data": "AA==",
+          "opId": "fixture"
+        }
+      },
+      "effect": "transfer",
+      "parallel": false,
+      "confirm": false,
+      "valid": true,
+      "leaf": "project.upload_chunk"
+    },
+    {
+      "profile": "general",
+      "name": "domain_call",
+      "args": {
+        "domain": "inbox",
+        "action": "post",
+        "args": {
+          "text": "Saved roof",
+          "opId": "fixture",
+          "guards": {
+            "projectId": "project",
+            "revision": 0,
+            "contextRevision": 0
+          }
+        }
+      },
+      "effect": "external",
+      "parallel": false,
+      "confirm": false,
+      "valid": true,
+      "leaf": "inbox.post"
+    },
+    {
+      "profile": "general",
+      "name": "domain_call",
+      "args": {
+        "domain": "navigation",
+        "action": "walk",
+        "args": {
+          "opId": "fixture",
+          "guards": {
+            "projectId": "project",
+            "revision": 0,
+            "contextRevision": 0
+          }
+        }
+      },
+      "effect": "session",
+      "parallel": false,
+      "confirm": false,
+      "valid": true,
+      "leaf": "navigation.walk"
+    },
+    {
+      "profile": "general",
+      "name": "domain_call",
+      "args": {
+        "domain": "project",
+        "action": "create",
+        "args": {
+          "name": "New house",
+          "opId": "create",
+          "guards": {
+            "projectId": "p",
+            "revision": 3,
+            "contextRevision": 2
+          }
+        }
+      },
+      "effect": "durable",
+      "parallel": false,
+      "confirm": true,
+      "valid": true,
+      "leaf": "project.create"
+    },
+    {
+      "profile": "general",
+      "allowImages": true,
+      "name": "scene_render",
+      "args": {
+        "source": "scene",
+        "revision": 9
+      },
+      "effect": "read",
+      "parallel": true,
+      "valid": true,
+      "leaf": "scene_custom"
+    },
+    {
+      "profile": "general",
+      "allowImages": true,
+      "name": "scene_render",
+      "args": {
+        "download": true,
+        "source": "scene",
+        "revision": 9,
+        "opId": "fixture"
+      },
+      "effect": "external",
+      "parallel": false,
+      "valid": true,
+      "leaf": "scene_custom"
+    },
+    {
+      "profile": "reviewOnly",
+      "allowImages": true,
+      "name": "scene_render",
+      "args": {
+        "download": true,
+        "source": "scene",
+        "revision": 9,
+        "opId": "fixture"
+      },
+      "effect": "external",
+      "parallel": false,
+      "valid": false,
+      "leaf": "scene_custom"
+    },
+    {
+      "profile": "reviewOnly",
+      "allowImages": true,
+      "name": "scene_render",
+      "args": {
+        "download": false,
+        "source": "viewport",
+        "revision": 9
+      },
+      "effect": "read",
+      "parallel": false,
+      "valid": true,
+      "leaf": "scene_viewport"
+    },
+    {
+      "profile": "reviewOnly",
+      "name": "domain_call",
+      "args": {
+        "domain": "project",
+        "action": "export",
+        "args": {
+          "format": "schem",
+          "download": true,
+          "revision": 9,
+          "opId": "fixture"
+        }
+      },
+      "effect": "external",
+      "parallel": false,
+      "valid": false,
+      "leaf": "project.export"
+    },
+    {
+      "profile": "general",
+      "name": "domain_call",
+      "args": {
+        "domain": "navigation",
+        "action": "play_tour",
+        "args": {
+          "record": true,
+          "opId": "fixture",
+          "guards": {
+            "projectId": "project",
+            "revision": 0,
+            "contextRevision": 0
+          }
+        }
+      },
+      "effect": "external",
+      "parallel": false,
+      "valid": true,
+      "leaf": "navigation.play_tour"
+    },
+    {
+      "profile": "workflow",
+      "name": "domain_call",
+      "args": {
+        "domain": "workflow",
+        "action": "step",
+        "args": {
+          "expectedRunVersion": 5,
+          "runId": "r",
+          "opId": "op",
+          "nodeId": "review.shell",
+          "action": "execute",
+          "input": {
+            "operation": "approve"
+          },
+          "guards": {
+            "projectId": "p",
+            "revision": 3,
+            "contextRevision": 2
+          }
+        }
+      },
+      "effect": "durable",
+      "dispatch": "workflow-step",
+      "parallel": false,
+      "confirm": false,
+      "valid": true,
+      "leaf": "workflow.step"
+    },
+    {
+      "profile": "workflow",
+      "name": "domain_call",
+      "args": {
+        "domain": "workflow",
+        "action": "step",
+        "args": {
+          "expectedRunVersion": 5,
+          "runId": "r",
+          "opId": "op",
+          "nodeId": "review.shell",
+          "action": "execute",
+          "input": {
+            "operation": "repair",
+            "checkId": "x"
+          },
+          "guards": {
+            "projectId": "p",
+            "revision": 3,
+            "contextRevision": 2
+          }
+        }
+      },
+      "effect": "durable",
+      "parallel": false,
+      "valid": false,
+      "leaf": "workflow.step"
+    },
+    {
+      "profile": "workflow",
+      "name": "domain_call",
+      "args": {
+        "domain": "workflow",
+        "action": "step",
+        "args": {
+          "expectedRunVersion": 5,
+          "runId": "r",
+          "opId": "op",
+          "nodeId": "review.shell",
+          "action": "rerun",
+          "input": {
+            "operation": "repair",
+            "checkId": "x",
+            "rule": "floating_clusters"
+          },
+          "guards": {
+            "projectId": "p",
+            "revision": 3,
+            "contextRevision": 2
+          }
+        }
+      },
+      "effect": "durable",
+      "parallel": false,
+      "valid": false,
+      "leaf": "workflow.step"
+    },
+    {
+      "profile": "workflow",
+      "name": "domain_call",
+      "args": {
+        "domain": "workflow",
+        "action": "step",
+        "args": {
+          "expectedRunVersion": 5,
+          "runId": "r",
+          "opId": "op",
+          "nodeId": "review.shell",
+          "action": "execute",
+          "guards": {
+            "projectId": "p",
+            "revision": 9007199254740992,
+            "contextRevision": 2
+          }
+        }
+      },
+      "effect": "durable",
+      "parallel": false,
+      "valid": false,
+      "leaf": "workflow.step"
+    },
+    {
+      "profile": "workflow",
+      "name": "domain_call",
+      "args": {
+        "domain": "workflow",
+        "action": "step",
+        "args": {
+          "expectedRunVersion": 5,
+          "runId": "r",
+          "opId": "op",
+          "nodeId": "review.shell",
+          "action": "execute",
+          "input": {
+            "nested": {
+              "__proto__": {}
+            }
+          },
+          "guards": {
+            "projectId": "p",
+            "revision": 3,
+            "contextRevision": 2
+          }
+        }
+      },
+      "effect": "durable",
+      "parallel": false,
+      "valid": false,
+      "leaf": "workflow.step"
+    },
+    {
+      "profile": "workflow",
+      "name": "domain_call",
+      "args": {
+        "domain": "workflow",
+        "action": "view",
+        "args": {
+          "runId": "r",
+          "candidateId": "candidate",
+          "viewId": "preview"
+        }
+      },
+      "effect": "read",
+      "parallel": true,
+      "valid": false,
+      "leaf": "workflow.view"
+    },
+    {
+      "profile": "workflow",
+      "allowImages": true,
+      "name": "domain_call",
+      "args": {
+        "domain": "workflow",
+        "action": "view",
+        "args": {
+          "runId": "r",
+          "candidateId": "candidate",
+          "viewId": "preview"
+        }
+      },
+      "effect": "read",
+      "parallel": true,
+      "valid": true,
+      "leaf": "workflow.view"
+    },
+    {
+      "profile": "general",
+      "name": "domain_call",
+      "args": {
+        "domain": "program",
+        "action": "preview",
+        "args": {
+          "label": "Guided wall",
+          "code": "voxel.scope(\"hall\", () => voxel.block(0, 0, 0, \"@wall\"));",
+          "opId": "fixture",
+          "guards": {
+            "projectId": "project",
+            "revision": 2,
+            "contextRevision": 1
+          },
+          "macro": {
+            "guides": [
+              {
+                "guideId": "hall",
+                "name": "Hall",
+                "kind": "mass",
+                "boxes": [
+                  {
+                    "min": {
+                      "x": 1,
+                      "y": 0,
+                      "z": 1
+                    },
+                    "max": {
+                      "x": 8,
+                      "y": 4,
+                      "z": 8
+                    }
+                  }
+                ]
+              }
+            ],
+            "storeys": [],
+            "front": "-z"
+          },
+          "guideId": "hall",
+          "materials": {
+            "@wall": "minecraft:oak_log[axis=x]"
+          },
+          "seed": 4294967295,
+          "autoConnect": true,
+          "allowOverwriteUnowned": true
+        }
+      },
+      "effect": "stage",
+      "parallel": false,
+      "valid": true,
+      "leaf": "program.preview"
+    },
+    {
+      "profile": "general",
+      "name": "domain_call",
+      "args": {
+        "domain": "program",
+        "action": "preview",
+        "args": {
+          "label": "Plot",
+          "code": "voxel.block(0, 0, 0, \"minecraft:stone\");",
+          "opId": "fixture",
+          "guards": {
+            "projectId": "project",
+            "revision": 2,
+            "contextRevision": 1
+          },
+          "materials": {
+            "@wall": {
+              "state": "minecraft:stone",
+              "writable": true
+            }
+          }
+        }
+      },
+      "effect": "stage",
+      "parallel": false,
+      "valid": false,
+      "leaf": "program.preview"
+    },
+    {
+      "profile": "general",
+      "name": "domain_call",
+      "args": {
+        "domain": "program",
+        "action": "preview",
+        "args": {
+          "label": "Plot",
+          "code": "voxel.block(0, 0, 0, \"minecraft:stone\");",
+          "opId": "fixture",
+          "guards": {
+            "projectId": "project",
+            "revision": 2,
+            "contextRevision": 1
+          },
+          "ownership": {}
+        }
+      },
+      "effect": "stage",
+      "parallel": false,
+      "valid": false,
+      "leaf": "program.preview"
+    },
+    {
+      "profile": "workflow",
+      "name": "domain_call",
+      "args": {
+        "domain": "program",
+        "action": "capabilities",
+        "args": {
+          "topic": "classic"
+        }
+      },
+      "effect": "read",
+      "parallel": true,
+      "valid": false,
+      "leaf": "program.capabilities"
+    },
+    {
+      "profile": "workflow",
+      "name": "domain_call",
+      "args": {
+        "domain": "program",
+        "action": "example",
+        "args": {
+          "id": "erebor"
+        }
+      },
+      "effect": "read",
+      "parallel": true,
+      "valid": false,
+      "leaf": "program.example"
+    },
+    {
+      "profile": "workflow",
+      "name": "domain_call",
+      "args": {
+        "domain": "program",
+        "action": "example",
+        "args": {
+          "id": "standalone_plot"
+        }
+      },
+      "effect": "read",
+      "parallel": true,
+      "valid": true,
+      "leaf": "program.example"
+    }
+  ],
+  "pixelPayloads": {
+    "png": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aN/oAAAAASUVORK5CYII=",
+    "jpeg": "/9j/4AAQSkZJRgABAQAASABIAAD/4QBARXhpZgAATU0AKgAAAAgAAYdpAAQAAAABAAAAGgAAAAAAAqACAAQAAAABAAAAAaADAAQAAAABAAAAAQAAAAD/7QA4UGhvdG9zaG9wIDMuMAA4QklNBAQAAAAAAAA4QklNBCUAAAAAABDUHYzZjwCyBOmACZjs+EJ+/+IRrElDQ19QUk9GSUxFAAEBAAARnGFwcGwCAAAAbW50ckdSQVlYWVogB9wACAAXAA8ALgAPYWNzcEFQUEwAAAAAbm9uZQAAAAAAAAAAAAAAAAAAAAAAAPbWAAEAAAAA0y1hcHBsAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAFZGVzYwAAAMAAAAB5ZHNjbQAAATwAAAgaY3BydAAACVgAAAAjd3RwdAAACXwAAAAUa1RSQwAACZAAAAgMZGVzYwAAAAAAAAAfR2VuZXJpYyBHcmF5IEdhbW1hIDIuMiBQcm9maWxlAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAG1sdWMAAAAAAAAAHwAAAAxza1NLAAAALgAAAYRkYURLAAAAOgAAAbJjYUVTAAAAOAAAAex2aVZOAAAAQAAAAiRwdEJSAAAASgAAAmR1a1VBAAAALAAAAq5mckZVAAAAPgAAAtpodUhVAAAANAAAAxh6aFRXAAAAGgAAA0xrb0tSAAAAIgAAA2ZuYk5PAAAAOgAAA4hjc0NaAAAAKAAAA8JoZUlMAAAAJAAAA+pyb1JPAAAAKgAABA5kZURFAAAATgAABDhpdElUAAAATgAABIZzdlNFAAAAOAAABNR6aENOAAAAGgAABQxqYUpQAAAAJgAABSZlbEdSAAAAKgAABUxwdFBPAAAAUgAABXZubE5MAAAAQAAABchlc0VTAAAATAAABgh0aFRIAAAAMgAABlR0clRSAAAAJAAABoZmaUZJAAAARgAABqpockhSAAAAPgAABvBwbFBMAAAASgAABy5hckVHAAAALAAAB3hydVJVAAAAOgAAB6RlblVTAAAAPAAAB94AVgFhAGUAbwBiAGUAYwBuAOEAIABzAGkAdgDhACAAZwBhAG0AYQAgADIALAAyAEcAZQBuAGUAcgBpAHMAawAgAGcAcgDlACAAMgAsADIAIABnAGEAbQBtAGEALQBwAHIAbwBmAGkAbABHAGEAbQBtAGEAIABkAGUAIABnAHIAaQBzAG8AcwAgAGcAZQBuAOgAcgBpAGMAYQAgADIALgAyAEMepQB1ACAAaADsAG4AaAAgAE0A4AB1ACAAeADhAG0AIABDAGgAdQBuAGcAIABHAGEAbQBtAGEAIAAyAC4AMgBQAGUAcgBmAGkAbAAgAEcAZQBuAOkAcgBpAGMAbwAgAGQAYQAgAEcAYQBtAGEAIABkAGUAIABDAGkAbgB6AGEAcwAgADIALAAyBBcEMAQzBDAEOwRMBD0EMAAgAEcAcgBhAHkALQQzBDAEPAQwACAAMgAuADIAUAByAG8AZgBpAGwAIABnAOkAbgDpAHIAaQBxAHUAZQAgAGcAcgBpAHMAIABnAGEAbQBtAGEAIAAyACwAMgDBAGwAdABhAGwA4QBuAG8AcwAgAHMAegD8AHIAawBlACAAZwBhAG0AbQBhACAAMgAuADKQGnUocHCWjlFJXqYAMgAuADKCcl9pY8+P8Md8vBgAINaMwMkAIKwQucgAIAAyAC4AMgAg1QS4XNMMx3wARwBlAG4AZQByAGkAcwBrACAAZwByAOUAIABnAGEAbQBtAGEAIAAyACwAMgAtAHAAcgBvAGYAaQBsAE8AYgBlAGMAbgDhACABYQBlAGQA4QAgAGcAYQBtAGEAIAAyAC4AMgXSBdAF3gXUACAF0AXkBdUF6AAgBdsF3AXcBdkAIAAyAC4AMgBHAGEAbQBhACAAZwByAGkAIABnAGUAbgBlAHIAaQBjAQMAIAAyACwAMgBBAGwAbABnAGUAbQBlAGkAbgBlAHMAIABHAHIAYQB1AHMAdAB1AGYAZQBuAC0AUAByAG8AZgBpAGwAIABHAGEAbQBtAGEAIAAyACwAMgBQAHIAbwBmAGkAbABvACAAZwByAGkAZwBpAG8AIABnAGUAbgBlAHIAaQBjAG8AIABkAGUAbABsAGEAIABnAGEAbQBtAGEAIAAyACwAMgBHAGUAbgBlAHIAaQBzAGsAIABnAHIA5QAgADIALAAyACAAZwBhAG0AbQBhAHAAcgBvAGYAaQBsZm6QGnBwXqZ8+2VwADIALgAyY8+P8GWHTvZOAIIsMLAw7DCkMKww8zDeACAAMgAuADIAIDDXMO0w1TChMKQw6wOTA7UDvQO5A7oDzAAgA5MDugPBA7kAIAOTA6wDvAO8A7EAIAAyAC4AMgBQAGUAcgBmAGkAbAAgAGcAZQBuAOkAcgBpAGMAbwAgAGQAZQAgAGMAaQBuAHoAZQBuAHQAbwBzACAAZABhACAARwBhAG0AbQBhACAAMgAsADIAQQBsAGcAZQBtAGUAZQBuACAAZwByAGkAagBzACAAZwBhAG0AbQBhACAAMgAsADIALQBwAHIAbwBmAGkAZQBsAFAAZQByAGYAaQBsACAAZwBlAG4A6QByAGkAYwBvACAAZABlACAAZwBhAG0AbQBhACAAZABlACAAZwByAGkAcwBlAHMAIAAyACwAMg4jDjEOBw4qDjUOQQ4BDiEOIQ4yDkAOAQ4jDiIOTA4XDjEOSA4nDkQOGwAgADIALgAyAEcAZQBuAGUAbAAgAEcAcgBpACAARwBhAG0AYQAgADIALAAyAFkAbABlAGkAbgBlAG4AIABoAGEAcgBtAGEAYQBuACAAZwBhAG0AbQBhACAAMgAsADIAIAAtAHAAcgBvAGYAaQBpAGwAaQBHAGUAbgBlAHIAaQENAGsAaQAgAEcAcgBhAHkAIABHAGEAbQBtAGEAIAAyAC4AMgAgAHAAcgBvAGYAaQBsAFUAbgBpAHcAZQByAHMAYQBsAG4AeQAgAHAAcgBvAGYAaQBsACAAcwB6AGEAcgBvAVsAYwBpACAAZwBhAG0AbQBhACAAMgAsADIGOgYnBkUGJwAgADIALgAyACAGRAZIBkYAIAYxBkUGJwYvBkoAIAY5BicGRQQeBDEESQQwBE8AIARBBDUEQAQwBE8AIAQzBDAEPAQ8BDAAIAAyACwAMgAtBD8EQAQ+BEQEOAQ7BEwARwBlAG4AZQByAGkAYwAgAEcAcgBhAHkAIABHAGEAbQBtAGEAIAAyAC4AMgAgAFAAcgBvAGYAaQBsAGUAAHRleHQAAAAAQ29weXJpZ2h0IEFwcGxlIEluYy4sIDIwMTIAAFhZWiAAAAAAAADzUQABAAAAARbMY3VydgAAAAAAAAQAAAAABQAKAA8AFAAZAB4AIwAoAC0AMgA3ADsAQABFAEoATwBUAFkAXgBjAGgAbQByAHcAfACBAIYAiwCQAJUAmgCfAKQAqQCuALIAtwC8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",
+    "webp": "UklGRiIAAABXRUJQVlA4IBYAAAAwAQCdASoBAAEADsD+JaQAA3AAAAAA"
+  }
+}

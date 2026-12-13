@@ -1,0 +1,18 @@
+Archivox
+Copyright 2026 ariamather
+
+This product is licensed under the Apache License, Version 2.0
+(see LICENSE-Apache-2.0.txt in this directory).
+
+Archivox is an independent Minecraft building workbench. Minecraft is a
+trademark of Mojang AB and Microsoft Corporation. Archivox is not affiliated
+with or endorsed by Mojang or Microsoft.
+
+Third-party open-source components included in this distribution are licensed
+under their respective terms. See the accompanying license files in this
+directory:
+- Frontend.txt (React, React DOM, Scheduler, Three.js, QuickJS, Mediabunny,
+  fflate, NBTify, mutf-8, @noble/hashes, and Geyser MIT block mappings)
+- Geist-OFL.txt (Geist font, SIL Open Font License)
+- Rust-dependencies.txt (Desktop native Rust / Tauri crates)
+- node-LICENSE.txt (Bundled Node.js runtime, in desktop distributions)

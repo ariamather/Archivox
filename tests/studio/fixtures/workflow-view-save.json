@@ -1,0 +1,30 @@
+{
+  "image": {
+    "mimeType": "image/png",
+    "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aGxkAAAAASUVORK5CYII="
+  },
+  "cachedImage": {
+    "mimeType": "image/png",
+    "data": "iVBORw0KGgo="
+  },
+  "cases": [
+    { "name": "valid save", "expected": "saved" },
+    { "name": "generation conflict", "expected": "conflict", "request": { "generation": 4 } },
+    { "name": "runVersion conflict", "expected": "conflict", "request": { "runVersion": 2 } },
+    { "name": "missing project", "expected": "conflict", "setup": "missingProject" },
+    { "name": "missing run", "expected": "conflict", "setup": "missingRun" },
+    { "name": "view already saved", "expected": "conflict", "setup": "cachedView" },
+    { "name": "missing view reference", "expected": "invalid", "request": { "id": "[\"工程\",\"run\\\"1\",\"shell🔑\",\"unknown\"]" } },
+    { "name": "different project owner", "expected": "invalid", "request": { "projectId": "other" } },
+    { "name": "noncanonical key", "expected": "invalid", "request": { "id": " [\"工程\",\"run\\\"1\",\"roof\",\"above\"]" } },
+    { "name": "missing schema version", "expected": "invalid", "setup": "missingSchemaVersion" },
+    { "name": "unsupported schema version", "expected": "invalid", "setup": "wrongSchemaVersion" },
+    { "name": "archived run", "expected": "invalid", "setup": "archived" },
+    { "name": "invalid PNG media type", "expected": "invalid", "request": { "image": { "mimeType": "image/jpeg", "data": "iVBORw0KGgo=" } } },
+    { "name": "invalid PNG signature", "expected": "invalid", "request": { "image": { "mimeType": "image/png", "data": "AAAAAAAAAAA=" } } },
+    { "name": "invalid base64 alphabet", "expected": "invalid", "request": { "image": { "mimeType": "image/png", "data": "iVBORw0KGgo_" } } },
+    { "name": "noncanonical base64 padding", "expected": "invalid", "request": { "image": { "mimeType": "image/png", "data": "iVBORw0KGgoAAAB=" } } },
+    { "name": "trailing line break", "expected": "invalid", "request": { "image": { "mimeType": "image/png", "data": "iVBORw0KGgo\n" } } },
+    { "name": "oversized PNG", "expected": "invalid", "setup": "oversizedPng" }
+  ]
+}

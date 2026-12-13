@@ -1,0 +1,88 @@
+{
+  "vectors": [
+    {
+      "name": "pending and accepted instances in a build chain",
+      "row": {
+        "id": "工程",
+        "run": {
+          "schemaVersion": 2,
+          "projectId": "工程",
+          "runId": "run\"1",
+          "runVersion": 1,
+          "graph": { "instances": [{"id": "build.shell"}, {"id": "review.shell"}, {"id": "build.roof"},
+            {"id": "review.roof"}, {"id": "review.old"}], "edges": [] },
+          "nodes": {
+            "build.shell": {"status": "succeeded"},
+            "review.shell": {"status": "succeeded"},
+            "build.roof": {"status": "succeeded"},
+            "review.roof": {"status": "awaiting_review"},
+            "review.old": {"status": "stale"}
+          },
+          "artifacts": {
+            "review.roof": {"report": {"candidateId": "roof", "views": [{"viewId": "above"}, {"viewId": "above"}]}},
+            "review.shell": {"report": {"candidateId": "shell🔑", "views": [{"viewId": "front\n\\北"}]}},
+            "build.roof": {"candidate": {"candidateId": "roof", "baseGeneration": 5}},
+            "build.shell": {"candidate": {"candidateId": "shell🔑", "baseGeneration": 4}},
+            "review.old": {"report": {"candidateId": "superseded", "views": [{"viewId": "stale"}]}}
+          }
+        },
+        "execution": {"accepted": {"review.shell": {"verdict": "pass", "candidateId": "shell🔑", "generation": 5}}}
+      },
+      "keys": ["[\"工程\",\"run\\\"1\",\"roof\",\"above\"]", "[\"工程\",\"run\\\"1\",\"shell🔑\",\"front\\n\\\\北\"]"]
+    },
+    {
+      "name": "inactive producers retain no pending or completed views",
+      "row": {
+        "id": "project",
+        "run": {
+          "projectId": "project",
+          "runId": "inactive-run",
+          "schemaVersion": 2,
+          "graph": { "instances": [{"id": "build.shell"}, {"id": "review.shell"},
+            {"id": "build.interior"}, {"id": "review.interior"}], "edges": [] },
+          "nodes": {
+            "build.shell": {"status": "stale"},
+            "review.shell": {"status": "awaiting_review"},
+            "build.interior": {"status": "stale"},
+            "review.interior": {"status": "succeeded"}
+          },
+          "artifacts": {
+            "build.shell": {"candidate": {"candidateId": "shell", "baseGeneration": 1}},
+            "review.shell": {"report": {"candidateId": "shell", "views": [{"viewId": "outside"}]}},
+            "build.interior": {"candidate": {"candidateId": "inside", "baseGeneration": 2}},
+            "review.interior": {"report": {"candidateId": "inside", "views": [{"viewId": "rooms"}]}}
+          }
+        }
+      },
+      "keys": []
+    },
+    {
+      "name": "empty semantic board retains no views",
+      "row": {"id": "project", "run": {"projectId": "project", "runId": "empty", "runVersion": 1,
+        "schemaVersion": 2, "graph": {"instances": [], "edges": []}, "nodes": {}, "artifacts": {} }},
+      "keys": []
+    }
+  ],
+  "invalid": [
+    {"name": "pending review with missing payload", "path": "/run/artifacts/review.roof", "value": {"nodeId": "review.roof"}},
+    {"name": "ambiguous artifact envelope", "path": "/run/artifacts/review.roof/plan", "value": {}},
+    {"name": "missing run schema", "path": "/run/schemaVersion"},
+    {"name": "missing graph", "path": "/run/graph"},
+    {"name": "missing graph membership", "path": "/run/graph/instances"},
+    {"name": "obsolete stage ID", "path": "/run/graph/instances/0/id", "value": "N4"},
+    {"name": "unrecognized run schema", "path": "/run/schemaVersion", "value": 99},
+    {"name": "missing node map", "path": "/run/nodes", "value": null},
+    {"name": "malformed artifact map", "path": "/run/artifacts", "value": []},
+    {"name": "active report references a missing producer", "path": "/run/artifacts/review.roof/report/candidateId", "value": "missing"},
+    {"name": "multiple producers share a candidate ID", "path": "/run/artifacts/build.roof/candidate/candidateId", "value": "shell🔑"},
+    {"name": "active producer has no node state", "path": "/run/nodes/build.roof", "value": null},
+    {"name": "candidate has another project owner", "path": "/run/artifacts/build.roof/candidate/projectId", "value": "wrong-project"},
+    {"name": "report has another gate owner", "path": "/run/artifacts/review.roof/report/nodeId", "value": "review.shell"},
+    {"name": "active report has malformed views", "path": "/run/artifacts/review.roof/report/views/0/viewId", "value": 0},
+    {"name": "approval has no matching report", "path": "/execution/accepted/review.missing", "value": {}},
+    {"name": "completed v2 review is missing its approval", "path": "/execution/accepted", "value": {}},
+    {"name": "approval references another candidate", "path": "/execution/accepted/review.shell/candidateId", "value": "roof"},
+    {"name": "approval was recorded against the wrong generation", "path": "/execution/accepted/review.shell/generation", "value": 7},
+    {"name": "archival status is malformed", "path": "/archived", "value": "true"}
+  ]
+}

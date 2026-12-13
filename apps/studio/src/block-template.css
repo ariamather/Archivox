@@ -1,0 +1,22 @@
+.template-editor {
+  display: grid;
+  gap: 9px;
+  min-inline-size: 0;
+  margin: 4px 0;
+  padding: 9px;
+  border: 1px solid var(--line, #51564b);
+  border-radius: 6px;
+}
+.template-editor legend { padding-inline: 4px; font-size: 12px; }
+.template-editor input:not([type="checkbox"]) { min-width: 0; width: 100%; font-family: monospace; }
+.template-editor .mod-state-fields { margin: 0; }
+.template-layers { display: grid; gap: 10px; grid-template-columns: 1fr 1fr; font-size: 12px; }
+.template-octants { display: grid; grid-template-columns: 1fr 1fr; gap: 3px; margin-top: 4px; }
+.template-octants button { min-width: 0; padding: 5px 2px; border: 1px dashed currentColor; }
+.template-octants button[data-enabled="true"] { border-style: solid; }
+.template-octants button[aria-pressed="true"] { color: var(--accent, #bedc88); outline: 1px solid currentColor; }
+.template-occupancy { display: flex; align-items: center; gap: 6px; font-size: 11px; }
+.template-item { font-size: 11px; }
+.template-item label { margin-top: 4px; }
+.template-actions { display: flex; gap: 4px; flex-wrap: wrap; }
+.template-actions button { flex: 1 1 auto; font-size: 11px; }

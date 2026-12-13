@@ -1,0 +1,429 @@
+{
+  "line": {
+    "candidateId": "fd947be63ca0c77157084db938571b446ca1e03a1b0fa584cfd50a1ed19bea58",
+    "changes": [
+      {"x":11,"y":6,"z":13,"state":"minecraft:stone"},
+      {"x":12,"y":6,"z":13,"state":"minecraft:stone"},
+      {"x":9,"y":7,"z":13,"state":"minecraft:stone"},
+      {"x":8,"y":7,"z":14,"state":"minecraft:stone"}
+    ],
+    "ownership": [
+      {
+        "partId": "room",
+        "guideId": "room-guide",
+        "engineVersion": "scoped_v2",
+        "seed": 42,
+        "inputHash": "501e2a3d0f8fe412bbd6f699d4f0acc4aaa2c2ba0a7091a2ea4b1aef0fe2e5a5",
+        "historyMarker": "base",
+        "spans": [
+          {"start":{"x":11,"y":6,"z":13},"length":2,"state":"minecraft:stone","priority":0,"under":[{"state":"minecraft:air"}]},
+          {"start":{"x":9,"y":7,"z":13},"length":1,"state":"minecraft:stone","priority":0,"under":[{"state":"minecraft:air"}]},
+          {"start":{"x":8,"y":7,"z":14},"length":1,"state":"minecraft:stone","priority":0,"under":[{"state":"minecraft:air"}]}
+        ]
+      }
+    ]
+  },
+  "bezier": {
+    "candidateId": "d5988c29ff236a0e7b91b18df3e87fed711f3f320a4349a3e0e5b7c55240aa93",
+    "changes": [
+      {"x":9,"y":5,"z":12,"state":"minecraft:glass"},
+      {"x":13,"y":5,"z":13,"state":"minecraft:glass"},
+      {"x":8,"y":6,"z":11,"state":"minecraft:glass"},
+      {"x":10,"y":6,"z":11,"state":"minecraft:glass"},
+      {"x":9,"y":6,"z":12,"state":"minecraft:glass"},
+      {"x":10,"y":6,"z":12,"state":"minecraft:glass"},
+      {"x":14,"y":6,"z":12,"state":"minecraft:glass"},
+      {"x":9,"y":6,"z":13,"state":"minecraft:glass"},
+      {"x":12,"y":6,"z":13,"state":"minecraft:glass"},
+      {"x":13,"y":6,"z":13,"state":"minecraft:glass"},
+      {"x":13,"y":6,"z":14,"state":"minecraft:glass"},
+      {"x":14,"y":6,"z":14,"state":"minecraft:glass"},
+      {"x":9,"y":7,"z":12,"state":"minecraft:glass"},
+      {"x":10,"y":7,"z":12,"state":"minecraft:glass"},
+      {"x":9,"y":7,"z":13,"state":"minecraft:glass"},
+      {"x":12,"y":7,"z":13,"state":"minecraft:glass"},
+      {"x":13,"y":7,"z":13,"state":"minecraft:glass"},
+      {"x":13,"y":7,"z":14,"state":"minecraft:glass"},
+      {"x":9,"y":8,"z":12,"state":"minecraft:glass"},
+      {"x":10,"y":8,"z":12,"state":"minecraft:glass"},
+      {"x":9,"y":8,"z":13,"state":"minecraft:glass"},
+      {"x":11,"y":8,"z":13,"state":"minecraft:glass"},
+      {"x":12,"y":8,"z":13,"state":"minecraft:glass"},
+      {"x":10,"y":8,"z":14,"state":"minecraft:glass"},
+      {"x":13,"y":8,"z":14,"state":"minecraft:glass"},
+      {"x":10,"y":9,"z":12,"state":"minecraft:glass"},
+      {"x":11,"y":9,"z":13,"state":"minecraft:glass"},
+      {"x":12,"y":9,"z":13,"state":"minecraft:glass"},
+      {"x":10,"y":9,"z":14,"state":"minecraft:glass"}
+    ],
+    "ownership": [
+      {
+        "partId": "room",
+        "guideId": "room-guide",
+        "engineVersion": "scoped_v2",
+        "seed": 42,
+        "inputHash": "3d472697a7b8d1868f0f0c8077d98f949ab6b189a7880efc90eda7ec2ec22a04",
+        "historyMarker": "base",
+        "spans": [
+          {"start":{"x":9,"y":5,"z":12},"length":1,"state":"minecraft:glass","priority":0,"under":[{"state":"minecraft:air"}]},
+          {"start":{"x":13,"y":5,"z":13},"length":1,"state":"minecraft:glass","priority":0,"under":[{"state":"minecraft:air"}]},
+          {"start":{"x":8,"y":6,"z":11},"length":1,"state":"minecraft:glass","priority":0,"under":[{"state":"minecraft:air"}]},
+          {"start":{"x":10,"y":6,"z":11},"length":1,"state":"minecraft:glass","priority":0,"under":[{"state":"minecraft:air"}]},
+          {"start":{"x":9,"y":6,"z":12},"length":2,"state":"minecraft:glass","priority":0,"under":[{"state":"minecraft:air"}]},
+          {"start":{"x":14,"y":6,"z":12},"length":1,"state":"minecraft:glass","priority":0,"under":[{"state":"minecraft:air"}]},
+          {"start":{"x":9,"y":6,"z":13},"length":1,"state":"minecraft:glass","priority":0,"under":[{"state":"minecraft:air"}]},
+          {"start":{"x":12,"y":6,"z":13},"length":2,"state":"minecraft:glass","priority":0,"under":[{"state":"minecraft:air"}]},
+          {"start":{"x":13,"y":6,"z":14},"length":2,"state":"minecraft:glass","priority":0,"under":[{"state":"minecraft:air"}]},
+          {"start":{"x":9,"y":7,"z":12},"length":2,"state":"minecraft:glass","priority":0,"under":[{"state":"minecraft:air"}]},
+          {"start":{"x":9,"y":7,"z":13},"length":1,"state":"minecraft:glass","priority":0,"under":[{"state":"minecraft:air"}]},
+          {"start":{"x":12,"y":7,"z":13},"length":2,"state":"minecraft:glass","priority":0,"under":[{"state":"minecraft:air"}]},
+          {"start":{"x":13,"y":7,"z":14},"length":1,"state":"minecraft:glass","priority":0,"under":[{"state":"minecraft:air"}]},
+          {"start":{"x":9,"y":8,"z":12},"length":2,"state":"minecraft:glass","priority":0,"under":[{"state":"minecraft:air"}]},
+          {"start":{"x":9,"y":8,"z":13},"length":1,"state":"minecraft:glass","priority":0,"under":[{"state":"minecraft:air"}]},
+          {"start":{"x":11,"y":8,"z":13},"length":2,"state":"minecraft:glass","priority":0,"under":[{"state":"minecraft:air"}]},
+          {"start":{"x":10,"y":8,"z":14},"length":1,"state":"minecraft:glass","priority":0,"under":[{"state":"minecraft:air"}]},
+          {"start":{"x":13,"y":8,"z":14},"length":1,"state":"minecraft:glass","priority":0,"under":[{"state":"minecraft:air"}]},
+          {"start":{"x":10,"y":9,"z":12},"length":1,"state":"minecraft:glass","priority":0,"under":[{"state":"minecraft:air"}]},
+          {"start":{"x":11,"y":9,"z":13},"length":2,"state":"minecraft:glass","priority":0,"under":[{"state":"minecraft:air"}]},
+          {"start":{"x":10,"y":9,"z":14},"length":1,"state":"minecraft:glass","priority":0,"under":[{"state":"minecraft:air"}]}
+        ]
+      }
+    ]
+  },
+  "catenary": {
+    "candidateId": "a956c5bf7dd1429842482005854861eeab409d0a08e4408d8e1339c7baa71ea2",
+    "changes": [
+      {"x":10,"y":7,"z":11,"state":"minecraft:stone"},
+      {"x":10,"y":7,"z":12,"state":"minecraft:stone"},
+      {"x":11,"y":7,"z":13,"state":"minecraft:stone"},
+      {"x":12,"y":7,"z":13,"state":"minecraft:stone"},
+      {"x":10,"y":8,"z":11,"state":"minecraft:stone"},
+      {"x":13,"y":8,"z":14,"state":"minecraft:stone"},
+      {"x":9,"y":9,"z":11,"state":"minecraft:stone"}
+    ],
+    "ownership": [
+      {
+        "partId": "room",
+        "guideId": "room-guide",
+        "engineVersion": "scoped_v2",
+        "seed": 42,
+        "inputHash": "78b7c0e09cd57249ba68c9e69afe6a871a58e2cce25e1bdfff881fa722ca258c",
+        "historyMarker": "base",
+        "spans": [
+          {"start":{"x":10,"y":7,"z":11},"length":1,"state":"minecraft:stone","priority":0,"under":[{"state":"minecraft:air"}]},
+          {"start":{"x":10,"y":7,"z":12},"length":1,"state":"minecraft:stone","priority":0,"under":[{"state":"minecraft:air"}]},
+          {"start":{"x":11,"y":7,"z":13},"length":2,"state":"minecraft:stone","priority":0,"under":[{"state":"minecraft:air"}]},
+          {"start":{"x":10,"y":8,"z":11},"length":1,"state":"minecraft:stone","priority":0,"under":[{"state":"minecraft:air"}]},
+          {"start":{"x":13,"y":8,"z":14},"length":1,"state":"minecraft:stone","priority":0,"under":[{"state":"minecraft:air"}]},
+          {"start":{"x":9,"y":9,"z":11},"length":1,"state":"minecraft:stone","priority":0,"under":[{"state":"minecraft:air"}]}
+        ]
+      }
+    ]
+  },
+  "arch": {
+    "candidateId": "48a59575e34189ea3ea72bd780c7acee8193b46db847ddb0876769034ee8b41d",
+    "changes": [
+      {"x":10,"y":6,"z":11,"state":"minecraft:bricks"},
+      {"x":13,"y":6,"z":13,"state":"minecraft:bricks"},
+      {"x":10,"y":7,"z":11,"state":"minecraft:bricks"},
+      {"x":10,"y":7,"z":12,"state":"minecraft:bricks"},
+      {"x":12,"y":7,"z":13,"state":"minecraft:bricks"},
+      {"x":10,"y":8,"z":12,"state":"minecraft:bricks"},
+      {"x":11,"y":8,"z":12,"state":"minecraft:bricks"}
+    ],
+    "ownership": [
+      {
+        "partId": "room",
+        "guideId": "room-guide",
+        "engineVersion": "scoped_v2",
+        "seed": 42,
+        "inputHash": "0550471bbd74e63d6d8e7b0c25330620134d52ac57480ba7b2d84878a28fa6fe",
+        "historyMarker": "base",
+        "spans": [
+          {"start":{"x":10,"y":6,"z":11},"length":1,"state":"minecraft:bricks","priority":0,"under":[{"state":"minecraft:air"}]},
+          {"start":{"x":13,"y":6,"z":13},"length":1,"state":"minecraft:bricks","priority":0,"under":[{"state":"minecraft:air"}]},
+          {"start":{"x":10,"y":7,"z":11},"length":1,"state":"minecraft:bricks","priority":0,"under":[{"state":"minecraft:air"}]},
+          {"start":{"x":10,"y":7,"z":12},"length":1,"state":"minecraft:bricks","priority":0,"under":[{"state":"minecraft:air"}]},
+          {"start":{"x":12,"y":7,"z":13},"length":1,"state":"minecraft:bricks","priority":0,"under":[{"state":"minecraft:air"}]},
+          {"start":{"x":10,"y":8,"z":12},"length":2,"state":"minecraft:bricks","priority":0,"under":[{"state":"minecraft:air"}]}
+        ]
+      }
+    ]
+  },
+  "helix": {
+    "candidateId": "c0c017c7d68ad11e9cb2c89e97e52dd3f1204f6bdfc4812b01c8a797508cea23",
+    "changes": [
+      {"x":12,"y":6,"z":11,"state":"minecraft:glass"},
+      {"x":11,"y":6,"z":12,"state":"minecraft:glass"},
+      {"x":13,"y":7,"z":11,"state":"minecraft:glass"},
+      {"x":14,"y":7,"z":11,"state":"minecraft:glass"},
+      {"x":14,"y":8,"z":11,"state":"minecraft:glass"},
+      {"x":15,"y":8,"z":12,"state":"minecraft:glass"},
+      {"x":15,"y":9,"z":13,"state":"minecraft:glass"},
+      {"x":15,"y":9,"z":14,"state":"minecraft:glass"}
+    ],
+    "ownership": [
+      {
+        "partId": "room",
+        "guideId": "room-guide",
+        "engineVersion": "scoped_v2",
+        "seed": 42,
+        "inputHash": "8f5d0299f65f81e67bd7259f9592c733c66f8be081b504c911c230c42dd0af36",
+        "historyMarker": "base",
+        "spans": [
+          {"start":{"x":12,"y":6,"z":11},"length":1,"state":"minecraft:glass","priority":0,"under":[{"state":"minecraft:air"}]},
+          {"start":{"x":11,"y":6,"z":12},"length":1,"state":"minecraft:glass","priority":0,"under":[{"state":"minecraft:air"}]},
+          {"start":{"x":13,"y":7,"z":11},"length":2,"state":"minecraft:glass","priority":0,"under":[{"state":"minecraft:air"}]},
+          {"start":{"x":14,"y":8,"z":11},"length":1,"state":"minecraft:glass","priority":0,"under":[{"state":"minecraft:air"}]},
+          {"start":{"x":15,"y":8,"z":12},"length":1,"state":"minecraft:glass","priority":0,"under":[{"state":"minecraft:air"}]},
+          {"start":{"x":15,"y":9,"z":13},"length":1,"state":"minecraft:glass","priority":0,"under":[{"state":"minecraft:air"}]},
+          {"start":{"x":15,"y":9,"z":14},"length":1,"state":"minecraft:glass","priority":0,"under":[{"state":"minecraft:air"}]}
+        ]
+      }
+    ]
+  },
+  "cylinder": {
+    "candidateId": "120fbb78113fafd0901629a77a9eaaafe0429aa583aff5080f12cd0273c28b95",
+    "changes": [
+      {"x":11,"y":7,"z":12,"state":"minecraft:stone"},
+      {"x":13,"y":7,"z":12,"state":"minecraft:stone"},
+      {"x":14,"y":7,"z":12,"state":"minecraft:stone"},
+      {"x":12,"y":7,"z":13,"state":"minecraft:stone"},
+      {"x":14,"y":7,"z":13,"state":"minecraft:stone"},
+      {"x":13,"y":7,"z":14,"state":"minecraft:stone"},
+      {"x":15,"y":7,"z":14,"state":"minecraft:stone"},
+      {"x":11,"y":8,"z":12,"state":"minecraft:stone"},
+      {"x":13,"y":8,"z":12,"state":"minecraft:stone"},
+      {"x":14,"y":8,"z":12,"state":"minecraft:stone"},
+      {"x":12,"y":8,"z":13,"state":"minecraft:stone"},
+      {"x":14,"y":8,"z":13,"state":"minecraft:stone"},
+      {"x":13,"y":8,"z":14,"state":"minecraft:stone"},
+      {"x":15,"y":8,"z":14,"state":"minecraft:stone"}
+    ],
+    "ownership": [
+      {
+        "partId": "room",
+        "guideId": "room-guide",
+        "engineVersion": "scoped_v2",
+        "seed": 42,
+        "inputHash": "ac9d454ee87c81a143b851275f694b565defd9acc30838ca748a2301fdf4f8fa",
+        "historyMarker": "base",
+        "spans": [
+          {"start":{"x":11,"y":7,"z":12},"length":1,"state":"minecraft:stone","priority":0,"under":[{"state":"minecraft:air"}]},
+          {"start":{"x":13,"y":7,"z":12},"length":2,"state":"minecraft:stone","priority":0,"under":[{"state":"minecraft:air"}]},
+          {"start":{"x":12,"y":7,"z":13},"length":1,"state":"minecraft:stone","priority":0,"under":[{"state":"minecraft:air"}]},
+          {"start":{"x":14,"y":7,"z":13},"length":1,"state":"minecraft:stone","priority":0,"under":[{"state":"minecraft:air"}]},
+          {"start":{"x":13,"y":7,"z":14},"length":1,"state":"minecraft:stone","priority":0,"under":[{"state":"minecraft:air"}]},
+          {"start":{"x":15,"y":7,"z":14},"length":1,"state":"minecraft:stone","priority":0,"under":[{"state":"minecraft:air"}]},
+          {"start":{"x":11,"y":8,"z":12},"length":1,"state":"minecraft:stone","priority":0,"under":[{"state":"minecraft:air"}]},
+          {"start":{"x":13,"y":8,"z":12},"length":2,"state":"minecraft:stone","priority":0,"under":[{"state":"minecraft:air"}]},
+          {"start":{"x":12,"y":8,"z":13},"length":1,"state":"minecraft:stone","priority":0,"under":[{"state":"minecraft:air"}]},
+          {"start":{"x":14,"y":8,"z":13},"length":1,"state":"minecraft:stone","priority":0,"under":[{"state":"minecraft:air"}]},
+          {"start":{"x":13,"y":8,"z":14},"length":1,"state":"minecraft:stone","priority":0,"under":[{"state":"minecraft:air"}]},
+          {"start":{"x":15,"y":8,"z":14},"length":1,"state":"minecraft:stone","priority":0,"under":[{"state":"minecraft:air"}]}
+        ]
+      }
+    ]
+  },
+  "ellipsoid": {
+    "candidateId": "e6aa3f5e590a54ff2b20eb14d1a62ac5e705132a8602c40561dd560474a1d706",
+    "changes": [
+      {"x":11,"y":6,"z":12,"state":"minecraft:glass"},
+      {"x":13,"y":6,"z":12,"state":"minecraft:glass"},
+      {"x":14,"y":6,"z":12,"state":"minecraft:glass"},
+      {"x":12,"y":6,"z":13,"state":"minecraft:glass"},
+      {"x":14,"y":6,"z":13,"state":"minecraft:glass"},
+      {"x":13,"y":6,"z":14,"state":"minecraft:glass"},
+      {"x":15,"y":6,"z":14,"state":"minecraft:glass"},
+      {"x":13,"y":7,"z":12,"state":"minecraft:glass"},
+      {"x":14,"y":7,"z":12,"state":"minecraft:glass"},
+      {"x":12,"y":7,"z":13,"state":"minecraft:glass"},
+      {"x":14,"y":7,"z":13,"state":"minecraft:glass"},
+      {"x":13,"y":7,"z":14,"state":"minecraft:glass"},
+      {"x":14,"y":7,"z":14,"state":"minecraft:glass"},
+      {"x":13,"y":8,"z":13,"state":"minecraft:glass"}
+    ],
+    "ownership": [
+      {
+        "partId": "room",
+        "guideId": "room-guide",
+        "engineVersion": "scoped_v2",
+        "seed": 42,
+        "inputHash": "f88983915ed0abee5460bc40b34ecf25efba0295eeb40bf20c403561a0051ba9",
+        "historyMarker": "base",
+        "spans": [
+          {"start":{"x":11,"y":6,"z":12},"length":1,"state":"minecraft:glass","priority":0,"under":[{"state":"minecraft:air"}]},
+          {"start":{"x":13,"y":6,"z":12},"length":2,"state":"minecraft:glass","priority":0,"under":[{"state":"minecraft:air"}]},
+          {"start":{"x":12,"y":6,"z":13},"length":1,"state":"minecraft:glass","priority":0,"under":[{"state":"minecraft:air"}]},
+          {"start":{"x":14,"y":6,"z":13},"length":1,"state":"minecraft:glass","priority":0,"under":[{"state":"minecraft:air"}]},
+          {"start":{"x":13,"y":6,"z":14},"length":1,"state":"minecraft:glass","priority":0,"under":[{"state":"minecraft:air"}]},
+          {"start":{"x":15,"y":6,"z":14},"length":1,"state":"minecraft:glass","priority":0,"under":[{"state":"minecraft:air"}]},
+          {"start":{"x":13,"y":7,"z":12},"length":2,"state":"minecraft:glass","priority":0,"under":[{"state":"minecraft:air"}]},
+          {"start":{"x":12,"y":7,"z":13},"length":1,"state":"minecraft:glass","priority":0,"under":[{"state":"minecraft:air"}]},
+          {"start":{"x":14,"y":7,"z":13},"length":1,"state":"minecraft:glass","priority":0,"under":[{"state":"minecraft:air"}]},
+          {"start":{"x":13,"y":7,"z":14},"length":2,"state":"minecraft:glass","priority":0,"under":[{"state":"minecraft:air"}]},
+          {"start":{"x":13,"y":8,"z":13},"length":1,"state":"minecraft:glass","priority":0,"under":[{"state":"minecraft:air"}]}
+        ]
+      }
+    ]
+  },
+  "polygon": {
+    "candidateId": "fd09b0160b544ed6c7f47642eccaddebc10dd9485eb9aa9fe6ac1cba1765d9c0",
+    "changes": [
+      {"x":10,"y":7,"z":12,"state":"minecraft:bricks"},
+      {"x":11,"y":7,"z":12,"state":"minecraft:bricks"},
+      {"x":11,"y":7,"z":13,"state":"minecraft:bricks"},
+      {"x":12,"y":7,"z":13,"state":"minecraft:bricks"},
+      {"x":13,"y":7,"z":13,"state":"minecraft:bricks"},
+      {"x":11,"y":7,"z":14,"state":"minecraft:bricks"},
+      {"x":13,"y":7,"z":14,"state":"minecraft:bricks"},
+      {"x":11,"y":7,"z":15,"state":"minecraft:bricks"},
+      {"x":12,"y":7,"z":15,"state":"minecraft:bricks"},
+      {"x":12,"y":7,"z":16,"state":"minecraft:bricks"},
+      {"x":10,"y":8,"z":12,"state":"minecraft:bricks"},
+      {"x":11,"y":8,"z":12,"state":"minecraft:bricks"},
+      {"x":11,"y":8,"z":13,"state":"minecraft:bricks"},
+      {"x":12,"y":8,"z":13,"state":"minecraft:bricks"},
+      {"x":13,"y":8,"z":13,"state":"minecraft:bricks"},
+      {"x":11,"y":8,"z":14,"state":"minecraft:bricks"},
+      {"x":13,"y":8,"z":14,"state":"minecraft:bricks"},
+      {"x":11,"y":8,"z":15,"state":"minecraft:bricks"},
+      {"x":12,"y":8,"z":15,"state":"minecraft:bricks"},
+      {"x":12,"y":8,"z":16,"state":"minecraft:bricks"}
+    ],
+    "ownership": [
+      {
+        "partId": "room",
+        "guideId": "room-guide",
+        "engineVersion": "scoped_v2",
+        "seed": 42,
+        "inputHash": "ff5ae69885eabc6683d452aa98d33d54c2a40c13f9f2140d0ed4adf286deb979",
+        "historyMarker": "base",
+        "spans": [
+          {"start":{"x":10,"y":7,"z":12},"length":2,"state":"minecraft:bricks","priority":0,"under":[{"state":"minecraft:air"}]},
+          {"start":{"x":11,"y":7,"z":13},"length":3,"state":"minecraft:bricks","priority":0,"under":[{"state":"minecraft:air"}]},
+          {"start":{"x":11,"y":7,"z":14},"length":1,"state":"minecraft:bricks","priority":0,"under":[{"state":"minecraft:air"}]},
+          {"start":{"x":13,"y":7,"z":14},"length":1,"state":"minecraft:bricks","priority":0,"under":[{"state":"minecraft:air"}]},
+          {"start":{"x":11,"y":7,"z":15},"length":2,"state":"minecraft:bricks","priority":0,"under":[{"state":"minecraft:air"}]},
+          {"start":{"x":12,"y":7,"z":16},"length":1,"state":"minecraft:bricks","priority":0,"under":[{"state":"minecraft:air"}]},
+          {"start":{"x":10,"y":8,"z":12},"length":2,"state":"minecraft:bricks","priority":0,"under":[{"state":"minecraft:air"}]},
+          {"start":{"x":11,"y":8,"z":13},"length":3,"state":"minecraft:bricks","priority":0,"under":[{"state":"minecraft:air"}]},
+          {"start":{"x":11,"y":8,"z":14},"length":1,"state":"minecraft:bricks","priority":0,"under":[{"state":"minecraft:air"}]},
+          {"start":{"x":13,"y":8,"z":14},"length":1,"state":"minecraft:bricks","priority":0,"under":[{"state":"minecraft:air"}]},
+          {"start":{"x":11,"y":8,"z":15},"length":2,"state":"minecraft:bricks","priority":0,"under":[{"state":"minecraft:air"}]},
+          {"start":{"x":12,"y":8,"z":16},"length":1,"state":"minecraft:bricks","priority":0,"under":[{"state":"minecraft:air"}]}
+        ]
+      }
+    ]
+  },
+  "loft": {
+    "candidateId": "8e0deb6135835f847ff32f5776fd451fb7c60725bb8df32a1e337463b1c6f51b",
+    "changes": [
+      {"x":11,"y":7,"z":13,"state":"minecraft:stone"},
+      {"x":12,"y":7,"z":13,"state":"minecraft:stone"},
+      {"x":10,"y":7,"z":14,"state":"minecraft:stone"},
+      {"x":11,"y":7,"z":14,"state":"minecraft:stone"},
+      {"x":11,"y":8,"z":13,"state":"minecraft:stone"},
+      {"x":12,"y":8,"z":13,"state":"minecraft:stone"},
+      {"x":10,"y":8,"z":14,"state":"minecraft:stone"},
+      {"x":11,"y":8,"z":14,"state":"minecraft:stone"},
+      {"x":11,"y":9,"z":13,"state":"minecraft:stone"},
+      {"x":12,"y":9,"z":13,"state":"minecraft:stone"},
+      {"x":10,"y":9,"z":14,"state":"minecraft:stone"},
+      {"x":11,"y":9,"z":14,"state":"minecraft:stone"}
+    ],
+    "ownership": [
+      {
+        "partId": "room",
+        "guideId": "room-guide",
+        "engineVersion": "scoped_v2",
+        "seed": 42,
+        "inputHash": "b977a11f834fc00b8f855896d578f11b33292e25442abf819e8f6395ac38a91c",
+        "historyMarker": "base",
+        "spans": [
+          {"start":{"x":11,"y":7,"z":13},"length":2,"state":"minecraft:stone","priority":0,"under":[{"state":"minecraft:air"}]},
+          {"start":{"x":10,"y":7,"z":14},"length":2,"state":"minecraft:stone","priority":0,"under":[{"state":"minecraft:air"}]},
+          {"start":{"x":11,"y":8,"z":13},"length":2,"state":"minecraft:stone","priority":0,"under":[{"state":"minecraft:air"}]},
+          {"start":{"x":10,"y":8,"z":14},"length":2,"state":"minecraft:stone","priority":0,"under":[{"state":"minecraft:air"}]},
+          {"start":{"x":11,"y":9,"z":13},"length":2,"state":"minecraft:stone","priority":0,"under":[{"state":"minecraft:air"}]},
+          {"start":{"x":10,"y":9,"z":14},"length":2,"state":"minecraft:stone","priority":0,"under":[{"state":"minecraft:air"}]}
+        ]
+      }
+    ]
+  },
+  "replaceWhere": {
+    "candidateId": "4886c42efd1a6a0a55d338b566bcaf701d87b3a05fd666055fcccd746a05516e",
+    "changes": [
+      {"x":10,"y":6,"z":12,"state":"minecraft:bricks"},
+      {"x":11,"y":6,"z":12,"state":"minecraft:bricks"},
+      {"x":9,"y":6,"z":13,"state":"minecraft:stone"},
+      {"x":11,"y":6,"z":13,"state":"minecraft:bricks"},
+      {"x":12,"y":6,"z":13,"state":"minecraft:stone"},
+      {"x":13,"y":6,"z":13,"state":"minecraft:stone"},
+      {"x":10,"y":6,"z":14,"state":"minecraft:bricks"},
+      {"x":11,"y":6,"z":14,"state":"minecraft:bricks"},
+      {"x":13,"y":6,"z":14,"state":"minecraft:bricks"},
+      {"x":12,"y":6,"z":15,"state":"minecraft:bricks"}
+    ],
+    "ownership": [
+      {
+        "partId": "room",
+        "guideId": "room-guide",
+        "engineVersion": "scoped_v2",
+        "seed": 42,
+        "inputHash": "5d8649f7a85f1ec968a2580e75c41d369f832f3bf54bd73149e5d05d3a617d4b",
+        "historyMarker": "base",
+        "spans": [
+          {"start":{"x":10,"y":6,"z":12},"length":2,"state":"minecraft:bricks","priority":0,"under":[{"state":"minecraft:air"}]},
+          {"start":{"x":9,"y":6,"z":13},"length":1,"state":"minecraft:stone","priority":0,"under":[{"state":"minecraft:air"}]},
+          {"start":{"x":11,"y":6,"z":13},"length":1,"state":"minecraft:bricks","priority":0,"under":[{"state":"minecraft:air"}]},
+          {"start":{"x":12,"y":6,"z":13},"length":2,"state":"minecraft:stone","priority":0,"under":[{"state":"minecraft:air"}]},
+          {"start":{"x":10,"y":6,"z":14},"length":2,"state":"minecraft:bricks","priority":0,"under":[{"state":"minecraft:air"}]},
+          {"start":{"x":13,"y":6,"z":14},"length":1,"state":"minecraft:bricks","priority":0,"under":[{"state":"minecraft:air"}]},
+          {"start":{"x":12,"y":6,"z":15},"length":1,"state":"minecraft:bricks","priority":0,"under":[{"state":"minecraft:air"}]}
+        ]
+      }
+    ]
+  },
+  "scatterOnSurfaces": {
+    "candidateId": "1a406873e532a984b947dafd8151cfb9f557eda456f075616ee133174efdd905",
+    "changes": [
+      {"x":10,"y":6,"z":12,"state":"minecraft:stone"},
+      {"x":11,"y":6,"z":12,"state":"minecraft:stone"},
+      {"x":9,"y":6,"z":13,"state":"minecraft:stone"},
+      {"x":11,"y":6,"z":13,"state":"minecraft:stone"},
+      {"x":12,"y":6,"z":13,"state":"minecraft:stone"},
+      {"x":13,"y":6,"z":13,"state":"minecraft:stone"},
+      {"x":10,"y":6,"z":14,"state":"minecraft:stone"},
+      {"x":11,"y":6,"z":14,"state":"minecraft:stone"},
+      {"x":13,"y":6,"z":14,"state":"minecraft:stone"},
+      {"x":12,"y":6,"z":15,"state":"minecraft:stone"},
+      {"x":11,"y":7,"z":12,"state":"minecraft:lantern[hanging=false,waterlogged=false]"},
+      {"x":13,"y":7,"z":13,"state":"minecraft:lantern[hanging=false,waterlogged=false]"},
+      {"x":10,"y":7,"z":14,"state":"minecraft:lantern[hanging=false,waterlogged=false]"},
+      {"x":12,"y":7,"z":15,"state":"minecraft:lantern[hanging=false,waterlogged=false]"}
+    ],
+    "ownership": [
+      {
+        "partId": "room",
+        "guideId": "room-guide",
+        "engineVersion": "scoped_v2",
+        "seed": 42,
+        "inputHash": "b646297de83c59563afb73d8645e0c05314d1662a0ad47b4e7a3dfb8b330ef09",
+        "historyMarker": "base",
+        "spans": [
+          {"start":{"x":10,"y":6,"z":12},"length":2,"state":"minecraft:stone","priority":0,"under":[{"state":"minecraft:air"}]},
+          {"start":{"x":9,"y":6,"z":13},"length":1,"state":"minecraft:stone","priority":0,"under":[{"state":"minecraft:air"}]},
+          {"start":{"x":11,"y":6,"z":13},"length":3,"state":"minecraft:stone","priority":0,"under":[{"state":"minecraft:air"}]},
+          {"start":{"x":10,"y":6,"z":14},"length":2,"state":"minecraft:stone","priority":0,"under":[{"state":"minecraft:air"}]},
+          {"start":{"x":13,"y":6,"z":14},"length":1,"state":"minecraft:stone","priority":0,"under":[{"state":"minecraft:air"}]},
+          {"start":{"x":12,"y":6,"z":15},"length":1,"state":"minecraft:stone","priority":0,"under":[{"state":"minecraft:air"}]},
+          {"start":{"x":11,"y":7,"z":12},"length":1,"state":"minecraft:lantern[hanging=false,waterlogged=false]","priority":0,"under":[{"state":"minecraft:air"}]},
+          {"start":{"x":13,"y":7,"z":13},"length":1,"state":"minecraft:lantern[hanging=false,waterlogged=false]","priority":0,"under":[{"state":"minecraft:air"}]},
+          {"start":{"x":10,"y":7,"z":14},"length":1,"state":"minecraft:lantern[hanging=false,waterlogged=false]","priority":0,"under":[{"state":"minecraft:air"}]},
+          {"start":{"x":12,"y":7,"z":15},"length":1,"state":"minecraft:lantern[hanging=false,waterlogged=false]","priority":0,"under":[{"state":"minecraft:air"}]}
+        ]
+      }
+    ]
+  }
+}

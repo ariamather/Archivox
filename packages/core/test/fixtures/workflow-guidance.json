@@ -1,0 +1,17 @@
+{
+  "guidance": {
+    "nodeId": "build.roof",
+    "additionalInstructions": "先读布局。\n再核对 \"入口\"。",
+    "skills": [
+      {
+        "name": "木构 \"斗拱\"",
+        "description": "宋式檐口",
+        "content": "沿柱网施工。\n保留 \"入口\" 与 \\ 线。\n",
+        "contentHash": "64c99019c61c865749e4be03342049c2ef51bb424bd99933e8ffbeb5c5b298f3",
+        "skillId": "roof"
+      }
+    ]
+  },
+  "guidanceHash": "66a5852fa3885d683ea6c57ba576612cacf2e802ecef1413ac71550122130dca",
+  "guidanceBytes": 324
+}

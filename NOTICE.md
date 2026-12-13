@@ -1,8 +1,14 @@
-# Archivox 第三方声明
+# Archivox 许可与第三方声明
+
+Copyright 2026 ariamather
 
 Archivox 是独立的 Minecraft 建筑工作台。Minecraft 属于 Mojang 和 Microsoft。本产品未经 Mojang 或 Microsoft 认可，与其无隶属关系。原版游戏与模组由用户从原作者渠道自行获取。[Minecraft 使用指南](https://www.minecraft.net/en-us/usage-guidelines) · [Minecraft EULA](https://www.minecraft.net/en-us/eula)
 
-Archivox 发行包的使用条款见 [LICENSE](LICENSE)。发行包内包含的第三方开源组件按其各自许可分发：
+自本次修订起，Archivox 源码采用 [Apache License 2.0](LICENSE)（Apache-2.0）。此许可也适用于今后明确以 Apache-2.0 分发的发行包。
+
+此前发布的 v2.0.0 发行包、示例工程（`examples/`）和宣传视频及图片（`assets/`）仍适用[发布时的原有条款](https://github.com/ariamather/Archivox/blob/v2.0.0/LICENSE)。本次授权不追溯适用于这些内容。
+
+发行包内包含的第三方开源组件按其各自许可分发：
 
 | 内容 | 许可与来源 |
 | --- | --- |
