@@ -1,0 +1,9 @@
+{
+  "name": "@voxel/cli",
+  "version": "2.0.1",
+  "private": true,
+  "type": "module",
+  "bin": { "voxel": "./voxel.mjs" },
+  "dependencies": { "@voxel/workflow-kernel": "workspace:*" },
+  "engines": { "node": ">=24" }
+}

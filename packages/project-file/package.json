@@ -1,0 +1,11 @@
+{
+  "name": "@voxel/project-file",
+  "version": "2.0.1",
+  "private": true,
+  "type": "module",
+  "exports": "./src/index.ts",
+  "dependencies": {
+    "@noble/hashes": "2.0.1",
+    "fflate": "0.8.2"
+  }
+}

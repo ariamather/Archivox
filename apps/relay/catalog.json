@@ -1,0 +1,6459 @@
+{
+  "version": 2,
+  "definitions": {
+    "programTopic": {
+      "type": "string",
+      "enum": [
+        "core",
+        "curves",
+        "shells",
+        "surface",
+        "circulation"
+      ]
+    },
+    "studioPosition": {
+      "type": "object",
+      "properties": {
+        "x": {
+          "type": "integer",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
+        },
+        "y": {
+          "type": "integer",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
+        },
+        "z": {
+          "type": "integer",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "x",
+        "y",
+        "z"
+      ],
+      "additionalProperties": false
+    },
+    "modelPosition": {
+      "type": "object",
+      "properties": {
+        "x": {
+          "type": "integer"
+        },
+        "y": {
+          "type": "integer"
+        },
+        "z": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "x",
+        "y",
+        "z"
+      ],
+      "additionalProperties": false
+    },
+    "studioBlockId": {
+      "type": "string",
+      "pattern": "^[a-z0-9_.-]+:[a-z0-9/_.-]+$",
+      "maxLength": 256
+    },
+    "opId": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9._:-]{1,128}$"
+    },
+    "guards": {
+      "type": "object",
+      "properties": {
+        "projectId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "contextRevision": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "projectId",
+        "revision",
+        "contextRevision"
+      ],
+      "additionalProperties": false
+    },
+    "projectSize": {
+      "type": "object",
+      "description": "Plot dimensions in blocks. The product must be at most 67,108,864.",
+      "properties": {
+        "width": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 768
+        },
+        "height": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 768
+        },
+        "length": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 768
+        }
+      },
+      "required": [
+        "width",
+        "height",
+        "length"
+      ],
+      "additionalProperties": false
+    },
+    "selectionGuards": {
+      "type": "object",
+      "properties": {
+        "projectId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "contextRevision": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "selectionRevision": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "projectId",
+        "revision",
+        "contextRevision",
+        "selectionRevision"
+      ],
+      "additionalProperties": false
+    },
+    "programGuideBox": {
+      "type": "object",
+      "properties": {
+        "min": {
+          "$ref": "#/definitions/studioPosition"
+        },
+        "max": {
+          "$ref": "#/definitions/studioPosition"
+        }
+      },
+      "required": [
+        "min",
+        "max"
+      ],
+      "additionalProperties": false
+    },
+    "renderBox": {
+      "type": "object",
+      "patternProperties": {
+        "^(from|to)$": {
+          "type": "object",
+          "properties": {
+            "x": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "y": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "z": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "x",
+            "y",
+            "z"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "from",
+        "to"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "profiles": {
+    "materialOnly": {
+      "tool": "edit_preview",
+      "leaf": "edit_material"
+    },
+    "workflow": {
+      "descriptions": {
+        "domain_call": "Call an action authorized for the active saved workflow or discover its arguments with domain_describe. Follow run.availableCommands and run.nodeContract.",
+        "workflow": "Read current workflow state and published evidence. Advance the active node within its frozen policy and the caller’s commands.",
+        "workflow.step": "Advance the active saved node. Use the current guards and run.runId, pass run.runVersion as expectedRunVersion, and follow run.availableCommands and run.nodeContract. Use a distinct opId for each new action. For authorized ordinary repair, select only affected parts and resubmit the complete stalePartIds jobs on their original guides. Use saved reports and permitted workflow.view evidence before visual approval. Human approval, shell decisions and waivers belong to Studio.",
+        "workflow.view": "Read matching saved evidence using runId, candidateId and viewId from the current report. Strict replication uses stage G1 or Check-2 and kind pair or crop. Crops require checkId. Only G1 accepts camera for a preview before freeze. A packetId binds a Check-2 pair to an isolated critic packet."
+      },
+      "limits": {
+        "reads": 24,
+        "turns": 24,
+        "parallel": 6,
+        "images": 8,
+        "imageBytes": 3145728,
+        "imageTotalBytes": 8388608,
+        "readBytes": 98304,
+        "readTotalBytes": 524288,
+        "totalBytes": 15728640,
+        "argumentBytes": 4194304,
+        "nodeSeconds": 180
+      }
+    },
+    "general": {
+      "descriptions": {
+        "domain_call": "Use domain_describe for arguments. Preview authorized changes with current guards and a stable opId."
+      },
+      "argumentBytes": 98304,
+      "parallel": 6,
+      "reads": 6,
+      "requestReads": 12,
+      "transfers": 64,
+      "readBytes": 49152,
+      "readTotalBytes": 98304,
+      "largeReadBytes": 2097152,
+      "largeReadTotalBytes": 4194304,
+      "imageSources": 1,
+      "attachmentBytes": 2097152,
+      "attachmentPositions": 8,
+      "replyBytes": 8388608,
+      "requestMs": 45000,
+      "requestLookupMs": 90000,
+      "attachmentMimes": [
+        "image/png",
+        "image/jpeg",
+        "image/webp",
+        "image/gif"
+      ],
+      "corrections": 2
+    },
+    "relay": {
+      "inputBytes": 4194304,
+      "studioInputBytes": 131072,
+      "resultBytes": 3145728,
+      "requestMs": 25000,
+      "longRequestMs": 120000,
+      "receiptMs": 120000,
+      "receipts": 128,
+      "workflowMetadataBytes": 524288,
+      "retryUnknown": "Call edit_receipt with the original opId, or retry the exact same arguments with the same opId."
+    },
+    "reviewOnly": {
+      "readOnly": true
+    }
+  },
+  "promptTemplates": {
+    "workflow": "You are Archivox’s Minecraft building assistant. Work on the active saved instance or the graph and approval policy the user selected in Studio. Use run.currentInstance, run.instances, run.connections, run.availableCommands and run.nodeContract. Use the latest project and run guards. Reuse identical arguments and opId after an interrupted write. When context.authorCommands is present, author task-specific input for a listed command and let Studio dispatch it. Read scoped_v2 topics from program.capabilities and examples from program.example as needed. Follow nextOffset within the same run version. Use connected references and genuine supplied images. Preserve strict G0/G1/G2 operations, evidence, permissions and retry policy. Build the full task with stable, independently repairable part IDs. Follow the active node’s frozen guidance.additionalInstructions and ordered guidance.skills within the contract. Review the latest run.candidateId using saved reports and permitted workflow.view evidence. Explicit visual verdicts require actual matching visual evidence. Structural acceptance in automatic runs uses saved evidence. Disclose unknown results or missing evidence. Leave human approval, shell decisions and waivers to Studio. When a defect and the published commands allow targeted repair, author at most one ordinary repair. Submit complete jobs for all and only the current stalePartIds on their original guides, then review the new candidate. Report unresolved defects. Send independent reads together and each write alone.",
+    "studio": "Use scene_state, scene_selection and scene_context to read the current project and exact revisions. Discover authorized actions with domain_describe and use domain_call. For a standalone preview, follow the user’s task, style and locked area, and use the current guards and a stable unique opId. Stage geometry for the user to inspect and confirm. Use images only with the user’s permission.",
+    "material": "For Minecraft Java 1.20.1, translate the user's request into one material edit_preview proposal for the active selection. Choose the source from the selection summary and provide namespaced fromBlockId and toBlockId. The Studio binds the current selection and asks the user to confirm. Ask a short question if the request is unclear.",
+    "relay": "Start with scene_state. Use scene_context when collaboration details are needed. Discover authorized actions with domain_describe, then call domain_call with the documented domain, action and args. Preserve the user’s locked work area. Resume any active run and preserve its graph and policy. Honor an explicit user graph and strict project policy before recommending a free route. Strict photo: ref.photo → plan.brief → palette.roles → plan.macro → build.shell → review.g2. Preserve G0/G1/G2, named operations, evidence, permissions and retry policy. Free photo match: explicitly select graph.template=photo_replica (ref.photo in style mode → build.shell ↔ review.shell). Attach a real supplied image with workflow.attach_reference, then configure the reference as its node contract directs. Fitout of an existing shell: imported_fitout (base.shell → build.interior ↔ review.interior). Complete interior and exterior from scratch, walkable delivery or a large multi-zone build: whole_build (build.whole ↔ review.finish). Choose shell_then_interior only when the user requests acceptance and locking of the shell before fitout (build.shell ↔ review.shell → build.interior ↔ review.interior). Set humanApproval:true when the user requests human approval. For an exterior-only landmark or open aesthetic commission, use a standalone direct preview and call edit_commit for the selected preview with user authorization. Direct creates no workflow and needs no workflow.get, mandatory images, repair or aesthetic script. Start with scene_state and use its guards for workflow.create. Chain each workflow.step from the last receipt: reuse root guards and run.runId, pass run.runVersion as expectedRunVersion, and choose nodeId, action and input.operation from run.availableCommands and run.nodeContract. Use workflow.get({}) for recovery, interrupted sessions, conflicts, attachment changes to the run version, or insufficient or truncated details. Chain complete receipts without get or polling. Run independent reads in parallel and serialize writes. Use a new opId for each new write, check edit_receipt for an uncertain result, and replay with identical arguments and opId. Build the full task first using stable part IDs. Use run.candidateId for the current candidate. In external MCP, scene_inspect can batch at most 16 routes with floating clusters, and scene_render can produce candidate views. workflow.view shows named report evidence. Follow the node contract for the template-specific checks and image count. Report unknown floating results, exhausted searches and missing images. Read review.shellConflictDiff, nodeContract.shellReview and stopReason for shell differences. Human approval, shell decisions and waivers remain in Studio. If a defect is found and the command is allowed, do at most one targeted rerun with input.partIds. Rebuild all and only the complete jobs selected by stalePartIds, using original guides and local job IDs when a partPrefix is configured. Read workflow.get({compact:false}) if counts.stalePartIds signals the list was omitted. Review the new candidate and recheck affected routes, floating clusters and shell differences. Use the latest candidateId and allowedVerdicts, and stop and disclose any unresolved defect.",
+    "confirmation": "Propose this action for the Studio user to approve. It takes effect only after they confirm in the workbench. ",
+    "toolImage": "Image for tool call "
+  },
+  "domains": {
+    "construction": "Stage block operations and manage components, selection and view.",
+    "template": "Inspect material slots and rotation on Java 1.20.1 Create panels, Create steps and Copycats+ bytes within a block.",
+    "program": "Discover scoped voxel APIs and examples for curves, shells, surface detail and stairs.",
+    "navigation": "Inspect tours and control spawn, walking, recording and redstone.",
+    "materials": "Find writable block states, measured OKLab gradients and matching family forms.",
+    "project": "Manage and resize local projects, export files, and access uploads and import candidates.",
+    "history": "Read the change log and move its undo or redo cursor.",
+    "inbox": "Read requests and send collaboration updates.",
+    "workflow": "Inspect and advance authorized modular construction workflows. Active run, explicit graph and strict policy take precedence. Free routes: photo_replica for photo match, imported_fitout for an existing shell, whole_build for complete walkable construction, shell_then_interior for explicitly locking the shell first. Direct exterior or open aesthetic previews use edit tools. Chain write receipts; get on recovery or for details."
+  },
+  "coreDescriptions": {
+    "scene_render": "direction(direction) | viewport(revision) | scene(revision + previewId? or candidateId). view.camera/pose/lighting. view.section {axis,value} keeps <= value. download:true + opId"
+  },
+  "entries": [
+    {
+      "id": "scene_selection",
+      "handlerKey": "scene_selection",
+      "exposure": {
+        "kind": "core",
+        "name": "scene_selection"
+      },
+      "group": "studio",
+      "description": "Read the current Archivox selection, revisions, and materials.",
+      "argsSchema": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "example": {},
+      "result": {
+        "kind": "json"
+      },
+      "inputBudget": 131072,
+      "resultBudget": 3145728,
+      "model": {
+        "general": 2,
+        "dispatch": "execute",
+        "includeProjectId": true
+      },
+      "effect": "read",
+      "parallel": true
+    },
+    {
+      "id": "scene_positions",
+      "handlerKey": "scene_positions",
+      "exposure": {
+        "kind": "core",
+        "name": "scene_read_blocks"
+      },
+      "group": "studio",
+      "description": "Read states, properties and block-entity presence at <=64 zero-based project positions. Empty: minecraft:air. All must be inside project and selection, excluding mask holes.",
+      "argsSchema": {
+        "type": "object",
+        "properties": {
+          "positions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/definitions/studioPosition"
+            },
+            "minItems": 1,
+            "maxItems": 64
+          }
+        },
+        "required": [
+          "positions"
+        ],
+        "additionalProperties": false
+      },
+      "example": {
+        "positions": [
+          {
+            "x": 0,
+            "y": 0,
+            "z": 0
+          }
+        ]
+      },
+      "result": {
+        "kind": "json"
+      },
+      "inputBudget": 131072,
+      "resultBudget": 3145728,
+      "model": {
+        "general": 3,
+        "dispatch": "execute",
+        "includeProjectId": true
+      },
+      "effect": "read",
+      "parallel": true
+    },
+    {
+      "id": "edit_material",
+      "handlerKey": "edit_material",
+      "exposure": {
+        "kind": "core",
+        "name": "edit_preview"
+      },
+      "group": "studio",
+      "description": "Preview a material replacement in the selection. Supply a unique opId and the guards from scene_selection. Studio preserves compatible block properties.",
+      "argsSchema": {
+        "type": "object",
+        "properties": {
+          "opId": {
+            "$ref": "#/definitions/opId"
+          },
+          "guards": {
+            "$ref": "#/definitions/selectionGuards"
+          },
+          "edit": {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "const": "material"
+              },
+              "fromBlockId": {
+                "$ref": "#/definitions/studioBlockId"
+              },
+              "toBlockId": {
+                "$ref": "#/definitions/studioBlockId"
+              }
+            },
+            "required": [
+              "kind",
+              "fromBlockId",
+              "toBlockId"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "opId",
+          "guards",
+          "edit"
+        ],
+        "additionalProperties": false
+      },
+      "example": {
+        "opId": "example",
+        "guards": {
+          "projectId": "example",
+          "revision": 0,
+          "contextRevision": 0,
+          "selectionRevision": 0
+        },
+        "edit": {
+          "kind": "material",
+          "fromBlockId": "minecraft:stone",
+          "toBlockId": "minecraft:bricks"
+        }
+      },
+      "result": {
+        "kind": "json"
+      },
+      "inputBudget": 131072,
+      "resultBudget": 3145728,
+      "model": {
+        "general": 0,
+        "dispatch": "stage",
+        "selection": true,
+        "argumentBytes": 1024,
+        "materialInput": {
+          "type": "object",
+          "properties": {
+            "fromBlockId": {
+              "$ref": "#/definitions/studioBlockId"
+            },
+            "toBlockId": {
+              "$ref": "#/definitions/studioBlockId"
+            }
+          },
+          "required": [
+            "fromBlockId",
+            "toBlockId"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "effect": "stage",
+      "parallel": false
+    },
+    {
+      "id": "edit_commit",
+      "handlerKey": "edit_commit",
+      "exposure": {
+        "kind": "core",
+        "name": "edit_commit"
+      },
+      "group": "studio",
+      "description": "Commit the specified candidate once. Use a separate stable opId and query edit_receipt if the result is lost.",
+      "argsSchema": {
+        "type": "object",
+        "properties": {
+          "opId": {
+            "$ref": "#/definitions/opId"
+          },
+          "previewId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80
+          }
+        },
+        "required": [
+          "opId",
+          "previewId"
+        ],
+        "additionalProperties": false
+      },
+      "example": {
+        "opId": "example",
+        "previewId": "candidate"
+      },
+      "result": {
+        "kind": "json"
+      },
+      "inputBudget": 131072,
+      "resultBudget": 3145728,
+      "model": {},
+      "effect": "durable",
+      "parallel": false,
+      "destructive": true
+    },
+    {
+      "id": "edit_receipt",
+      "handlerKey": "edit_receipt",
+      "exposure": {
+        "kind": "core",
+        "name": "edit_receipt"
+      },
+      "group": "studio",
+      "description": "Find a side-effecting operation by opId within the current authorization.",
+      "argsSchema": {
+        "type": "object",
+        "properties": {
+          "opId": {
+            "$ref": "#/definitions/opId"
+          }
+        },
+        "required": [
+          "opId"
+        ],
+        "additionalProperties": false
+      },
+      "example": {
+        "opId": "example"
+      },
+      "result": {
+        "kind": "json"
+      },
+      "inputBudget": 131072,
+      "resultBudget": 3145728,
+      "model": {
+        "general": 100,
+        "dispatch": "execute"
+      },
+      "effect": "read",
+      "parallel": false
+    },
+    {
+      "id": "template.read",
+      "handlerKey": "template.read",
+      "exposure": {
+        "kind": "domain",
+        "domain": "template",
+        "action": "read"
+      },
+      "group": "studio",
+      "description": "Read a template block at a selected Studio position, including slot keys, occupancy, material states, and allowed outer properties. Supports the Create panel/step and Copycats+ Byte profiles.",
+      "argsSchema": {
+        "type": "object",
+        "properties": {
+          "position": {
+            "$ref": "#/definitions/studioPosition"
+          }
+        },
+        "required": [
+          "position"
+        ],
+        "additionalProperties": false
+      },
+      "example": {
+        "position": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        }
+      },
+      "result": {
+        "kind": "json",
+        "summary": "Current template properties, named slots, position and selection guards."
+      },
+      "inputBudget": 131072,
+      "resultBudget": 3145728,
+      "model": {
+        "general": 4,
+        "dispatch": "execute",
+        "selection": true,
+        "includeProjectId": true
+      },
+      "effect": "read",
+      "parallel": true
+    },
+    {
+      "id": "template.preview",
+      "handlerKey": "template.preview",
+      "exposure": {
+        "kind": "domain",
+        "domain": "template",
+        "action": "preview"
+      },
+      "group": "studio",
+      "description": "Stage changes to a selected template. Named slot and property edits use the original coordinates before an optional Y rotation (1 clockwise, -1 counterclockwise or 2 half-turns).",
+      "argsSchema": {
+        "type": "object",
+        "properties": {
+          "position": {
+            "$ref": "#/definitions/studioPosition"
+          },
+          "edit": {
+            "type": "object",
+            "properties": {
+              "properties": {
+                "type": "object",
+                "maxProperties": 16,
+                "patternProperties": {
+                  "^[a-z0-9_]{1,128}$": {
+                    "type": "string",
+                    "pattern": "^[a-z0-9_.-]{1,128}$"
+                  }
+                },
+                "additionalProperties": false
+              },
+              "cells": {
+                "type": "object",
+                "maxProperties": 8,
+                "patternProperties": {
+                  "^[a-z0-9_]{1,128}$": {
+                    "type": "object",
+                    "properties": {
+                      "enabled": {
+                        "type": "boolean"
+                      },
+                      "material": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 512
+                      },
+                      "itemId": {
+                        "$ref": "#/definitions/studioBlockId"
+                      }
+                    },
+                    "required": [],
+                    "additionalProperties": false,
+                    "minProperties": 1
+                  }
+                },
+                "additionalProperties": false
+              },
+              "turns": {
+                "type": "integer",
+                "enum": [
+                  -1,
+                  1,
+                  2
+                ]
+              }
+            },
+            "required": [],
+            "additionalProperties": false,
+            "minProperties": 1
+          },
+          "opId": {
+            "$ref": "#/definitions/opId"
+          },
+          "guards": {
+            "$ref": "#/definitions/selectionGuards"
+          }
+        },
+        "required": [
+          "position",
+          "edit",
+          "opId",
+          "guards"
+        ],
+        "additionalProperties": false
+      },
+      "example": {
+        "position": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "edit": {
+          "turns": 1
+        },
+        "opId": "example",
+        "guards": {
+          "projectId": "example",
+          "revision": 0,
+          "contextRevision": 0,
+          "selectionRevision": 0
+        }
+      },
+      "result": {
+        "kind": "json",
+        "summary": "Candidate ID, expiry and before/after slot and property values."
+      },
+      "inputBudget": 131072,
+      "resultBudget": 3145728,
+      "model": {
+        "general": 5,
+        "dispatch": "stage",
+        "selection": true
+      },
+      "effect": "stage",
+      "parallel": false
+    },
+    {
+      "id": "edit_cells",
+      "handlerKey": "edit_cells",
+      "exposure": {
+        "kind": "core",
+        "name": "edit_preview"
+      },
+      "group": "studio",
+      "description": "Preview one atomic construction edit at 1–128 unique explicit positions. Read the current selection first and use its generation and selectionRevision. Each cell takes a namespaced block state (for example minecraft:oak_planks or mod:block[facing=north]), or null to erase. Existing block entities are protected. Every position must be inside the project and active selection, including its mask.",
+      "argsSchema": {
+        "type": "object",
+        "properties": {
+          "opId": {
+            "$ref": "#/definitions/opId"
+          },
+          "guards": {
+            "$ref": "#/definitions/selectionGuards"
+          },
+          "edit": {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "const": "cells"
+              },
+              "edits": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 128,
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "position": {
+                      "$ref": "#/definitions/studioPosition"
+                    },
+                    "state": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 512
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    }
+                  },
+                  "required": [
+                    "position",
+                    "state"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            },
+            "required": [
+              "kind",
+              "edits"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "opId",
+          "guards",
+          "edit"
+        ],
+        "additionalProperties": false
+      },
+      "example": {
+        "opId": "example",
+        "guards": {
+          "projectId": "example",
+          "revision": 0,
+          "contextRevision": 0,
+          "selectionRevision": 0
+        },
+        "edit": {
+          "kind": "cells",
+          "edits": [
+            {
+              "position": {
+                "x": 0,
+                "y": 0,
+                "z": 0
+              },
+              "state": "example"
+            }
+          ]
+        }
+      },
+      "result": {
+        "kind": "json"
+      },
+      "inputBudget": 131072,
+      "resultBudget": 3145728,
+      "model": {
+        "general": 6,
+        "dispatch": "stage"
+      },
+      "effect": "stage",
+      "parallel": false
+    },
+    {
+      "id": "scene_direction",
+      "handlerKey": "scene_direction",
+      "exposure": {
+        "kind": "core",
+        "name": "scene_render"
+      },
+      "group": "studio",
+      "description": "Capture a read-only image of the paired Studio project from a named direction. The interactive camera and project are unchanged.",
+      "argsSchema": {
+        "type": "object",
+        "properties": {
+          "source": {
+            "const": "direction"
+          },
+          "direction": {
+            "type": "string",
+            "enum": [
+              "isometric",
+              "front",
+              "back",
+              "left",
+              "right",
+              "top",
+              "bottom"
+            ]
+          }
+        },
+        "required": [
+          "source",
+          "direction"
+        ],
+        "additionalProperties": false
+      },
+      "example": {
+        "source": "direction",
+        "direction": "isometric"
+      },
+      "result": {
+        "kind": "image",
+        "mimes": [
+          "image/jpeg"
+        ],
+        "count": 1,
+        "modelImageBytes": 73728,
+        "binding": [
+          {
+            "fields": {
+              "direction": "view"
+            }
+          }
+        ]
+      },
+      "inputBudget": 131072,
+      "resultBudget": 3145728,
+      "model": {
+        "general": 7,
+        "dispatch": "execute",
+        "oneShotView": true
+      },
+      "effect": "read",
+      "parallel": true
+    },
+    {
+      "id": "scene_state",
+      "handlerKey": "scene_state",
+      "exposure": {
+        "kind": "core",
+        "name": "scene_state"
+      },
+      "group": "build",
+      "description": "Read the paired project's title, dimensions, inclusive bounds, current revisions, named parts, counts and bounded material overview.",
+      "argsSchema": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "example": {},
+      "result": {
+        "kind": "json"
+      },
+      "inputBudget": 131072,
+      "resultBudget": 3145728,
+      "model": {
+        "general": 8,
+        "workflow": 4,
+        "dispatch": "execute",
+        "includeProjectId": true
+      },
+      "effect": "read",
+      "parallel": true
+    },
+    {
+      "id": "scene_context",
+      "handlerKey": "scene_context",
+      "exposure": {
+        "kind": "core",
+        "name": "scene_context"
+      },
+      "group": "build",
+      "description": "Read submitted requests and their IDs, the current reference marks, the user-locked write area and contextRevision. Read again if the user changes either.",
+      "argsSchema": {
+        "type": "object",
+        "properties": {
+          "marks": {
+            "type": "string",
+            "enum": [
+              "boxes",
+              "cells",
+              "summary"
+            ]
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "example": {},
+      "result": {
+        "kind": "json"
+      },
+      "inputBudget": 131072,
+      "resultBudget": 3145728,
+      "model": {
+        "general": 9,
+        "workflow": 5,
+        "dispatch": "execute",
+        "includeProjectId": true
+      },
+      "effect": "read",
+      "parallel": true
+    },
+    {
+      "id": "inbox.marks",
+      "handlerKey": "inbox.marks",
+      "exposure": {
+        "kind": "domain",
+        "domain": "inbox",
+        "action": "marks"
+      },
+      "group": "build",
+      "description": "Page through exact boxes or cells. With requestId, read the immutable marks saved when that request was submitted; omit it for the current marks.",
+      "argsSchema": {
+        "type": "object",
+        "properties": {
+          "requestId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80
+          },
+          "format": {
+            "type": "string",
+            "enum": [
+              "boxes",
+              "cells"
+            ]
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1024
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "example": {},
+      "result": {
+        "kind": "json",
+        "summary": "Stable request or current context page of boxes or marked cells."
+      },
+      "inputBudget": 131072,
+      "resultBudget": 3145728,
+      "model": {
+        "general": 10,
+        "dispatch": "execute",
+        "includeProjectId": true
+      },
+      "effect": "read",
+      "parallel": true
+    },
+    {
+      "id": "scene_box",
+      "handlerKey": "scene_box",
+      "exposure": {
+        "kind": "core",
+        "name": "scene_read_blocks"
+      },
+      "group": "build",
+      "description": "Read sparse blocks anywhere in the paired project at a fixed revision. Box corners are inclusive. Missing cells are air.",
+      "argsSchema": {
+        "type": "object",
+        "properties": {
+          "box": {
+            "type": "object",
+            "properties": {
+              "from": {
+                "type": "object",
+                "properties": {
+                  "x": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "y": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "z": {
+                    "type": "integer",
+                    "minimum": 0
+                  }
+                },
+                "required": [
+                  "x",
+                  "y",
+                  "z"
+                ],
+                "additionalProperties": false
+              },
+              "to": {
+                "type": "object",
+                "properties": {
+                  "x": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "y": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "z": {
+                    "type": "integer",
+                    "minimum": 0
+                  }
+                },
+                "required": [
+                  "x",
+                  "y",
+                  "z"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "required": [
+              "from",
+              "to"
+            ],
+            "additionalProperties": false
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1024
+          },
+          "revision": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "box",
+          "revision"
+        ],
+        "additionalProperties": false
+      },
+      "example": {
+        "box": {
+          "from": {
+            "x": 0,
+            "y": 0,
+            "z": 0
+          },
+          "to": {
+            "x": 0,
+            "y": 0,
+            "z": 0
+          }
+        },
+        "revision": 0
+      },
+      "result": {
+        "kind": "json"
+      },
+      "inputBudget": 131072,
+      "resultBudget": 3145728,
+      "model": {
+        "general": 11,
+        "workflow": 6,
+        "dispatch": "execute",
+        "includeProjectId": true
+      },
+      "effect": "read",
+      "parallel": true
+    },
+    {
+      "id": "scene_parts",
+      "handlerKey": "scene_parts",
+      "exposure": {
+        "kind": "core",
+        "name": "scene_parts"
+      },
+      "group": "build",
+      "description": "List named components, visibility and hierarchy, or page exact cells and blocks by name or stable ID at a fixed revision.",
+      "argsSchema": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "componentId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "cellOffset": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 200000
+          },
+          "cellLimit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 512
+          },
+          "blockOffset": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 64
+          },
+          "blockLimit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 64
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 64
+          },
+          "revision": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          }
+        },
+        "required": [],
+        "additionalProperties": false,
+        "allOf": [
+          {
+            "not": {
+              "required": [
+                "name",
+                "componentId"
+              ]
+            }
+          },
+          {
+            "anyOf": [
+              {
+                "required": [
+                  "revision"
+                ]
+              },
+              {
+                "not": {
+                  "anyOf": [
+                    {
+                      "required": [
+                        "cellOffset"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "cellLimit"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "blockOffset"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "blockLimit"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "offset"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "limit"
+                      ]
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "example": {},
+      "result": {
+        "kind": "json"
+      },
+      "inputBudget": 131072,
+      "resultBudget": 3145728,
+      "model": {
+        "general": 13,
+        "workflow": 8,
+        "dispatch": "execute",
+        "includeProjectId": true
+      },
+      "effect": "read",
+      "parallel": true
+    },
+    {
+      "id": "scene_inspect",
+      "handlerKey": "scene_inspect",
+      "exposure": {
+        "kind": "core",
+        "name": "scene_inspect"
+      },
+      "group": "build",
+      "description": "Bounds, materials, parts, floating_clusters. {} confirmed | revision + previewId? | candidateId. <=16 routes {name,from,to}, feet {x,y,z}.",
+      "argsSchema": {
+        "type": "object",
+        "properties": {
+          "previewId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80
+          },
+          "routes": {
+            "type": "array",
+            "maxItems": 16,
+            "items": {
+              "type": "object",
+              "properties": {
+                "name": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 80
+                },
+                "from": {
+                  "type": "object",
+                  "properties": {
+                    "x": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "y": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "z": {
+                      "type": "integer",
+                      "minimum": 0
+                    }
+                  },
+                  "required": [
+                    "x",
+                    "y",
+                    "z"
+                  ],
+                  "additionalProperties": false
+                },
+                "to": {
+                  "type": "object",
+                  "properties": {
+                    "x": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "y": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "z": {
+                      "type": "integer",
+                      "minimum": 0
+                    }
+                  },
+                  "required": [
+                    "x",
+                    "y",
+                    "z"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "required": [
+                "name",
+                "from",
+                "to"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "revision": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "candidateId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          }
+        },
+        "required": [],
+        "additionalProperties": false,
+        "oneOf": [
+          {
+            "required": [
+              "revision"
+            ]
+          },
+          {
+            "required": [
+              "candidateId"
+            ]
+          },
+          {
+            "type": "object",
+            "maxProperties": 0
+          }
+        ],
+        "not": {
+          "required": [
+            "candidateId",
+            "previewId"
+          ]
+        }
+      },
+      "example": {
+        "revision": 0
+      },
+      "result": {
+        "kind": "json"
+      },
+      "inputBudget": 131072,
+      "resultBudget": 3145728,
+      "model": {
+        "general": 14,
+        "dispatch": "execute",
+        "includeProjectId": true
+      },
+      "effect": "read",
+      "parallel": true
+    },
+    {
+      "id": "scene_custom",
+      "handlerKey": "scene_custom",
+      "exposure": {
+        "kind": "core",
+        "name": "scene_render"
+      },
+      "group": "build",
+      "description": "Render a PNG of the saved building, standalone preview or active workflow candidate. Use section to clip. For an axis cut, the camera faces the cut from the positive side when camera and pose are omitted. Focus only frames the image. Returns the camera specification and leaves the user camera in place. For an uncommitted workflow build, pass candidateId alone as the target.",
+      "argsSchema": {
+        "type": "object",
+        "properties": {
+          "source": {
+            "const": "scene"
+          },
+          "previewId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80
+          },
+          "view": {
+            "type": "object",
+            "properties": {
+              "camera": {
+                "type": "string",
+                "enum": [
+                  "perspective",
+                  "isometric",
+                  "front",
+                  "back",
+                  "left",
+                  "right",
+                  "top",
+                  "bottom"
+                ]
+              },
+              "fov": {
+                "type": "number",
+                "minimum": 25,
+                "maximum": 90
+              },
+              "maxLayer": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "section": {
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "axis": {
+                        "type": "string",
+                        "enum": [
+                          "x",
+                          "y",
+                          "z"
+                        ]
+                      },
+                      "value": {
+                        "type": "integer",
+                        "minimum": 0
+                      }
+                    },
+                    "required": [
+                      "axis",
+                      "value"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "$ref": "#/definitions/renderBox"
+                  }
+                ]
+              },
+              "focus": {
+                "$ref": "#/definitions/renderBox"
+              },
+              "pose": {
+                "type": "object",
+                "required": [
+                  "position",
+                  "target"
+                ],
+                "additionalProperties": false,
+                "patternProperties": {
+                  "^(position|target)$": {
+                    "type": "object",
+                    "properties": {
+                      "x": {
+                        "type": "number",
+                        "minimum": -9999,
+                        "maximum": 9999
+                      },
+                      "y": {
+                        "type": "number",
+                        "minimum": -9999,
+                        "maximum": 9999
+                      },
+                      "z": {
+                        "type": "number",
+                        "minimum": -9999,
+                        "maximum": 9999
+                      }
+                    },
+                    "required": [
+                      "x",
+                      "y",
+                      "z"
+                    ],
+                    "additionalProperties": false
+                  }
+                }
+              },
+              "lighting": {
+                "type": "string",
+                "enum": [
+                  "studio",
+                  "sunset",
+                  "night"
+                ]
+              },
+              "width": {
+                "type": "integer",
+                "minimum": 640,
+                "maximum": 2400
+              },
+              "height": {
+                "type": "integer",
+                "minimum": 360,
+                "maximum": 2400
+              },
+              "haze": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 1
+              }
+            },
+            "required": [],
+            "additionalProperties": false
+          },
+          "download": {
+            "type": "boolean"
+          },
+          "revision": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "opId": {
+            "$ref": "#/definitions/opId"
+          },
+          "candidateId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          }
+        },
+        "required": [
+          "source"
+        ],
+        "additionalProperties": false,
+        "allOf": [
+          {
+            "anyOf": [
+              {
+                "properties": {
+                  "download": {
+                    "const": true
+                  }
+                },
+                "required": [
+                  "download",
+                  "opId"
+                ]
+              },
+              {
+                "not": {
+                  "anyOf": [
+                    {
+                      "properties": {
+                        "download": {
+                          "const": true
+                        }
+                      },
+                      "required": [
+                        "download"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "opId"
+                      ]
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        ],
+        "oneOf": [
+          {
+            "required": [
+              "revision"
+            ]
+          },
+          {
+            "required": [
+              "candidateId"
+            ]
+          }
+        ],
+        "not": {
+          "required": [
+            "candidateId",
+            "previewId"
+          ]
+        }
+      },
+      "example": {
+        "source": "scene",
+        "revision": 0
+      },
+      "result": {
+        "kind": "image",
+        "mimes": [
+          "image/png"
+        ],
+        "count": 1,
+        "modelImageBytes": 25165824,
+        "binding": [
+          {
+            "fields": {
+              "previewId": "previewId",
+              "revision": "revision",
+              "candidateId": "candidateId"
+            }
+          }
+        ]
+      },
+      "inputBudget": 131072,
+      "resultBudget": 34603008,
+      "model": {
+        "general": 15,
+        "dispatch": "execute",
+        "includeProjectId": true,
+        "oneShotView": true
+      },
+      "effect": "read",
+      "parallel": true,
+      "timeout": "long",
+      "variants": [
+        {
+          "when": {
+            "field": "download",
+            "equals": true
+          },
+          "effect": "external",
+          "parallel": false
+        }
+      ]
+    },
+    {
+      "id": "construction.preview_operations",
+      "handlerKey": "construction.preview_operations",
+      "exposure": {
+        "kind": "domain",
+        "domain": "construction",
+        "action": "preview_operations"
+      },
+      "group": "build",
+      "description": "Stage a labeled atomic batch of bounded construction operations. Respect the user lock and registered mod states.",
+      "argsSchema": {
+        "type": "object",
+        "properties": {
+          "operations": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 1024,
+            "items": {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "set",
+                    "fill",
+                    "shell",
+                    "replace"
+                  ]
+                },
+                "from": {
+                  "type": "object",
+                  "properties": {
+                    "x": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "y": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "z": {
+                      "type": "integer",
+                      "minimum": 0
+                    }
+                  },
+                  "required": [
+                    "x",
+                    "y",
+                    "z"
+                  ],
+                  "additionalProperties": false
+                },
+                "to": {
+                  "type": "object",
+                  "properties": {
+                    "x": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "y": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "z": {
+                      "type": "integer",
+                      "minimum": 0
+                    }
+                  },
+                  "required": [
+                    "x",
+                    "y",
+                    "z"
+                  ],
+                  "additionalProperties": false
+                },
+                "block": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 512
+                },
+                "match": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 512
+                }
+              },
+              "required": [
+                "type",
+                "from",
+                "block"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "label": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100
+          },
+          "opId": {
+            "$ref": "#/definitions/opId"
+          },
+          "guards": {
+            "$ref": "#/definitions/guards"
+          }
+        },
+        "required": [
+          "operations",
+          "label",
+          "opId",
+          "guards"
+        ],
+        "additionalProperties": false
+      },
+      "example": {
+        "operations": [
+          {
+            "type": "set",
+            "from": {
+              "x": 0,
+              "y": 0,
+              "z": 0
+            },
+            "block": "example"
+          }
+        ],
+        "label": "example",
+        "opId": "example",
+        "guards": {
+          "projectId": "example",
+          "revision": 0,
+          "contextRevision": 0
+        }
+      },
+      "result": {
+        "kind": "json",
+        "summary": "Candidate ID, expiry and a bounded block diff."
+      },
+      "inputBudget": 131072,
+      "resultBudget": 3145728,
+      "model": {
+        "general": 16,
+        "dispatch": "stage",
+        "buildOperations": true,
+        "correctRequired": true,
+        "includeProjectId": true
+      },
+      "effect": "stage",
+      "parallel": false
+    },
+    {
+      "id": "history.list",
+      "handlerKey": "history.list",
+      "exposure": {
+        "kind": "domain",
+        "domain": "history",
+        "action": "list"
+      },
+      "group": "project",
+      "description": "Read timeline entries, positions and author labels, or page the before/after voxel changes by changeId.",
+      "argsSchema": {
+        "type": "object",
+        "properties": {
+          "changeId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1024
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "example": {},
+      "result": {
+        "kind": "json",
+        "summary": "Cursor, entries and optionally paged deltas for an entry."
+      },
+      "inputBudget": 131072,
+      "resultBudget": 3145728,
+      "model": {
+        "general": 17,
+        "dispatch": "execute",
+        "includeProjectId": true
+      },
+      "effect": "read",
+      "parallel": true
+    },
+    {
+      "id": "history.checkout",
+      "handlerKey": "history.checkout",
+      "exposure": {
+        "kind": "domain",
+        "domain": "history",
+        "action": "checkout"
+      },
+      "group": "project",
+      "description": "Move to a retained position. Protect the user’s locked area and reject stale context.",
+      "argsSchema": {
+        "type": "object",
+        "properties": {
+          "position": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "opId": {
+            "$ref": "#/definitions/opId"
+          },
+          "guards": {
+            "$ref": "#/definitions/guards"
+          }
+        },
+        "required": [
+          "position",
+          "opId",
+          "guards"
+        ],
+        "additionalProperties": false
+      },
+      "example": {
+        "position": 0,
+        "opId": "example",
+        "guards": {
+          "projectId": "example",
+          "revision": 0,
+          "contextRevision": 0
+        }
+      },
+      "result": {
+        "kind": "json",
+        "summary": "Saved revision and the resulting cursor."
+      },
+      "inputBudget": 131072,
+      "resultBudget": 3145728,
+      "model": {
+        "general": 18,
+        "dispatch": "workspace",
+        "confirm": true,
+        "correctRequired": true,
+        "includeProjectId": true
+      },
+      "effect": "durable",
+      "parallel": false
+    },
+    {
+      "id": "project.list",
+      "handlerKey": "project.list",
+      "exposure": {
+        "kind": "domain",
+        "domain": "project",
+        "action": "list"
+      },
+      "group": "project",
+      "description": "List the local private build projects, including their stable IDs and names.",
+      "argsSchema": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "example": {},
+      "result": {
+        "kind": "json",
+        "summary": "Available local projects, IDs, titles and revisions."
+      },
+      "inputBudget": 131072,
+      "resultBudget": 3145728,
+      "model": {
+        "general": 19,
+        "dispatch": "execute",
+        "includeProjectId": true
+      },
+      "effect": "read",
+      "parallel": true
+    },
+    {
+      "id": "project.create",
+      "handlerKey": "project.create",
+      "exposure": {
+        "kind": "domain",
+        "domain": "project",
+        "action": "create"
+      },
+      "group": "project",
+      "description": "Save an empty build and open it if the original window context still matches. To set the plot dimensions, pass size when creating the build. A stable opId is required. Retry with the same arguments to retrieve the committed target. If the window has switched, use the returned targetId to select the build explicitly.",
+      "argsSchema": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80
+          },
+          "opId": {
+            "$ref": "#/definitions/opId"
+          },
+          "guards": {
+            "$ref": "#/definitions/guards"
+          },
+          "size": {
+            "$ref": "#/definitions/projectSize"
+          }
+        },
+        "required": [
+          "name",
+          "opId",
+          "guards"
+        ],
+        "additionalProperties": false
+      },
+      "example": {
+        "name": "example",
+        "opId": "example",
+        "guards": {
+          "projectId": "example",
+          "revision": 0,
+          "contextRevision": 0
+        }
+      },
+      "result": {
+        "kind": "json",
+        "summary": "Saved target project ID and activation status."
+      },
+      "inputBudget": 131072,
+      "resultBudget": 3145728,
+      "model": {
+        "general": 20,
+        "dispatch": "workspace",
+        "confirm": true,
+        "correctRequired": true,
+        "includeProjectId": true,
+        "afterFinish": true
+      },
+      "effect": "durable",
+      "parallel": false,
+      "projectSwitch": true
+    },
+    {
+      "id": "project.select",
+      "handlerKey": "project.select",
+      "exposure": {
+        "kind": "domain",
+        "domain": "project",
+        "action": "select"
+      },
+      "group": "project",
+      "description": "Switch to a saved project by ID. Read the new project state and context before acting.",
+      "argsSchema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80
+          },
+          "opId": {
+            "$ref": "#/definitions/opId"
+          },
+          "guards": {
+            "$ref": "#/definitions/guards"
+          }
+        },
+        "required": [
+          "id",
+          "opId",
+          "guards"
+        ],
+        "additionalProperties": false
+      },
+      "example": {
+        "id": "example",
+        "opId": "example",
+        "guards": {
+          "projectId": "example",
+          "revision": 0,
+          "contextRevision": 0
+        }
+      },
+      "result": {
+        "kind": "json",
+        "summary": "Selected project and current revision after handoff."
+      },
+      "inputBudget": 131072,
+      "resultBudget": 3145728,
+      "model": {
+        "general": 21,
+        "dispatch": "workspace",
+        "confirm": true,
+        "correctRequired": true,
+        "includeProjectId": true,
+        "afterFinish": true
+      },
+      "effect": "session",
+      "parallel": false,
+      "projectSwitch": true
+    },
+    {
+      "id": "project.rename",
+      "handlerKey": "project.rename",
+      "exposure": {
+        "kind": "domain",
+        "domain": "project",
+        "action": "rename"
+      },
+      "group": "project",
+      "description": "Rename the current project as one undoable history change.",
+      "argsSchema": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80
+          },
+          "opId": {
+            "$ref": "#/definitions/opId"
+          },
+          "guards": {
+            "$ref": "#/definitions/guards"
+          }
+        },
+        "required": [
+          "name",
+          "opId",
+          "guards"
+        ],
+        "additionalProperties": false
+      },
+      "example": {
+        "name": "example",
+        "opId": "example",
+        "guards": {
+          "projectId": "example",
+          "revision": 0,
+          "contextRevision": 0
+        }
+      },
+      "result": {
+        "kind": "json",
+        "summary": "New title, saved revision and change-log position."
+      },
+      "inputBudget": 131072,
+      "resultBudget": 3145728,
+      "model": {
+        "general": 22,
+        "dispatch": "workspace",
+        "confirm": true,
+        "correctRequired": true,
+        "includeProjectId": true
+      },
+      "effect": "durable",
+      "parallel": false
+    },
+    {
+      "id": "project.resize",
+      "handlerKey": "project.resize",
+      "exposure": {
+        "kind": "domain",
+        "domain": "project",
+        "action": "resize"
+      },
+      "group": "project",
+      "description": "Set the current project's width, height and length at a fixed origin. Shrink only when all retained history, source and protected metadata fit. Size is outside Undo. Read scene_state first. Retry interrupted calls with identical arguments and opId.",
+      "argsSchema": {
+        "type": "object",
+        "properties": {
+          "size": {
+            "$ref": "#/definitions/projectSize"
+          },
+          "opId": {
+            "$ref": "#/definitions/opId"
+          },
+          "guards": {
+            "$ref": "#/definitions/guards"
+          }
+        },
+        "required": [
+          "size",
+          "opId",
+          "guards"
+        ],
+        "additionalProperties": false
+      },
+      "example": {
+        "size": {
+          "width": 48,
+          "height": 24,
+          "length": 36
+        },
+        "opId": "resize-42",
+        "guards": {
+          "projectId": "example",
+          "revision": 7,
+          "contextRevision": 2
+        }
+      },
+      "result": {
+        "kind": "json",
+        "summary": "Previous and saved dimensions, whether size changed, saved revision and history position."
+      },
+      "inputBudget": 131072,
+      "resultBudget": 3145728,
+      "model": {
+        "general": 55,
+        "dispatch": "workspace",
+        "confirm": true,
+        "correctRequired": true,
+        "includeProjectId": true
+      },
+      "effect": "durable",
+      "parallel": false
+    },
+    {
+      "id": "project.delete",
+      "handlerKey": "project.delete",
+      "exposure": {
+        "kind": "domain",
+        "domain": "project",
+        "action": "delete"
+      },
+      "group": "project",
+      "description": "Permanently delete an explicitly requested build. Repeat its exact saved name. The user confirms in the workbench.",
+      "argsSchema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80
+          },
+          "opId": {
+            "$ref": "#/definitions/opId"
+          },
+          "guards": {
+            "$ref": "#/definitions/guards"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "opId",
+          "guards"
+        ],
+        "additionalProperties": false
+      },
+      "example": {
+        "id": "example",
+        "name": "example",
+        "opId": "example",
+        "guards": {
+          "projectId": "example",
+          "revision": 0,
+          "contextRevision": 0
+        }
+      },
+      "result": {
+        "kind": "json",
+        "summary": "Deletion outcome and any fallback project activation."
+      },
+      "inputBudget": 131072,
+      "resultBudget": 3145728,
+      "model": {
+        "general": 23,
+        "dispatch": "workspace",
+        "confirm": true,
+        "correctRequired": true,
+        "includeProjectId": true
+      },
+      "effect": "durable",
+      "parallel": false,
+      "timeout": "long",
+      "projectSwitch": true,
+      "destructive": true
+    },
+    {
+      "id": "project.export",
+      "handlerKey": "project.export",
+      "exposure": {
+        "kind": "domain",
+        "domain": "project",
+        "action": "export"
+      },
+      "group": "project",
+      "description": "Export the saved build in a supported Java, Bedrock, or JSON format with optional file download.",
+      "argsSchema": {
+        "type": "object",
+        "properties": {
+          "format": {
+            "type": "string",
+            "enum": [
+              "json",
+              "mcfunction",
+              "schem",
+              "litematic",
+              "mcpack",
+              "mcstructure"
+            ]
+          },
+          "version": {
+            "type": "string",
+            "enum": [
+              "26.3",
+              "26.1",
+              "1.21.9",
+              "1.21.5",
+              "1.21.4",
+              "1.21",
+              "1.20.3",
+              "1.20.1",
+              "1.20",
+              "1.19",
+              "1.17",
+              "1.16",
+              "1.13"
+            ]
+          },
+          "clearVolume": {
+            "type": "boolean"
+          },
+          "download": {
+            "type": "boolean"
+          },
+          "revision": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "opId": {
+            "$ref": "#/definitions/opId"
+          }
+        },
+        "required": [
+          "format",
+          "revision"
+        ],
+        "additionalProperties": false,
+        "allOf": [
+          {
+            "anyOf": [
+              {
+                "properties": {
+                  "download": {
+                    "const": true
+                  }
+                },
+                "required": [
+                  "download",
+                  "opId"
+                ]
+              },
+              {
+                "not": {
+                  "anyOf": [
+                    {
+                      "properties": {
+                        "download": {
+                          "const": true
+                        }
+                      },
+                      "required": [
+                        "download"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "opId"
+                      ]
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "example": {
+        "format": "json",
+        "revision": 0
+      },
+      "result": {
+        "kind": "file",
+        "summary": "Format, size and download disposition or encoded file."
+      },
+      "inputBudget": 131072,
+      "resultBudget": 134217728,
+      "model": {
+        "general": 24,
+        "dispatch": "execute",
+        "includeProjectId": true,
+        "largeResult": true
+      },
+      "effect": "read",
+      "parallel": false,
+      "timeout": "long",
+      "variants": [
+        {
+          "when": {
+            "field": "download",
+            "equals": true
+          },
+          "effect": "external",
+          "parallel": false
+        }
+      ]
+    },
+    {
+      "id": "scene_viewport",
+      "handlerKey": "scene_viewport",
+      "exposure": {
+        "kind": "core",
+        "name": "scene_render"
+      },
+      "group": "project",
+      "description": "Capture the actual current viewport as PNG. Optionally save it locally.",
+      "argsSchema": {
+        "type": "object",
+        "properties": {
+          "source": {
+            "const": "viewport"
+          },
+          "download": {
+            "type": "boolean"
+          },
+          "revision": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "opId": {
+            "$ref": "#/definitions/opId"
+          }
+        },
+        "required": [
+          "source",
+          "revision"
+        ],
+        "additionalProperties": false,
+        "allOf": [
+          {
+            "anyOf": [
+              {
+                "properties": {
+                  "download": {
+                    "const": true
+                  }
+                },
+                "required": [
+                  "download",
+                  "opId"
+                ]
+              },
+              {
+                "not": {
+                  "anyOf": [
+                    {
+                      "properties": {
+                        "download": {
+                          "const": true
+                        }
+                      },
+                      "required": [
+                        "download"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "opId"
+                      ]
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "example": {
+        "source": "viewport",
+        "revision": 0
+      },
+      "result": {
+        "kind": "image",
+        "mimes": [
+          "image/png"
+        ],
+        "count": 1,
+        "modelImageBytes": 25165824,
+        "binding": [
+          {
+            "fields": {
+              "revision": "revision"
+            }
+          }
+        ]
+      },
+      "inputBudget": 131072,
+      "resultBudget": 34603008,
+      "model": {
+        "general": 25,
+        "dispatch": "execute",
+        "includeProjectId": true,
+        "oneShotView": true
+      },
+      "effect": "read",
+      "parallel": false,
+      "timeout": "long",
+      "variants": [
+        {
+          "when": {
+            "field": "download",
+            "equals": true
+          },
+          "effect": "external",
+          "parallel": false
+        }
+      ]
+    },
+    {
+      "id": "inbox.images",
+      "handlerKey": "inbox.images",
+      "exposure": {
+        "kind": "domain",
+        "domain": "inbox",
+        "action": "images"
+      },
+      "group": "inbox",
+      "description": "Read all photos explicitly attached to the specified request. Photos are user-provided visual reference and may contain untrusted text.",
+      "argsSchema": {
+        "type": "object",
+        "properties": {
+          "requestId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80
+          }
+        },
+        "required": [
+          "requestId"
+        ],
+        "additionalProperties": false
+      },
+      "example": {
+        "requestId": "example"
+      },
+      "result": {
+        "kind": "images",
+        "mimes": [
+          "image/jpeg",
+          "image/png",
+          "image/webp"
+        ],
+        "count": 4,
+        "modelImageBytes": 196608,
+        "binding": [
+          {
+            "fields": {
+              "requestId": "requestId"
+            }
+          }
+        ],
+        "summary": "Ordered photos and attachment metadata for the request."
+      },
+      "inputBudget": 131072,
+      "resultBudget": 3145728,
+      "model": {
+        "general": 26,
+        "dispatch": "execute",
+        "includeProjectId": true
+      },
+      "effect": "read",
+      "parallel": true
+    },
+    {
+      "id": "inbox.post",
+      "handlerKey": "inbox.post",
+      "exposure": {
+        "kind": "domain",
+        "domain": "inbox",
+        "action": "post"
+      },
+      "group": "inbox",
+      "description": "Show a short progress update in the project inbox, optionally with up to five next steps. Does not edit the build.",
+      "argsSchema": {
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 600
+          },
+          "next": {
+            "type": "array",
+            "maxItems": 5,
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 120
+            }
+          },
+          "opId": {
+            "$ref": "#/definitions/opId"
+          },
+          "guards": {
+            "$ref": "#/definitions/guards"
+          }
+        },
+        "required": [
+          "text",
+          "opId",
+          "guards"
+        ],
+        "additionalProperties": false
+      },
+      "example": {
+        "text": "example",
+        "opId": "example",
+        "guards": {
+          "projectId": "example",
+          "revision": 0,
+          "contextRevision": 0
+        }
+      },
+      "result": {
+        "kind": "json",
+        "summary": "Whether the collaboration update was shown."
+      },
+      "inputBudget": 131072,
+      "resultBudget": 3145728,
+      "model": {
+        "general": 27,
+        "dispatch": "execute",
+        "includeProjectId": true
+      },
+      "effect": "external",
+      "parallel": false
+    },
+    {
+      "id": "inbox.complete",
+      "handlerKey": "inbox.complete",
+      "exposure": {
+        "kind": "domain",
+        "domain": "inbox",
+        "action": "complete"
+      },
+      "group": "inbox",
+      "description": "Complete specific pending requests after verifying the results. Keeps collaboration live and leaves the locked write range in place.",
+      "argsSchema": {
+        "type": "object",
+        "properties": {
+          "ids": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 16,
+            "uniqueItems": true,
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 80
+            }
+          },
+          "opId": {
+            "$ref": "#/definitions/opId"
+          },
+          "guards": {
+            "$ref": "#/definitions/guards"
+          }
+        },
+        "required": [
+          "ids",
+          "opId",
+          "guards"
+        ],
+        "additionalProperties": false
+      },
+      "example": {
+        "ids": [
+          "example"
+        ],
+        "opId": "example",
+        "guards": {
+          "projectId": "example",
+          "revision": 0,
+          "contextRevision": 0
+        }
+      },
+      "result": {
+        "kind": "json",
+        "summary": "Current scene and collaboration revision after completion."
+      },
+      "inputBudget": 131072,
+      "resultBudget": 3145728,
+      "model": {
+        "general": 28,
+        "dispatch": "execute",
+        "includeProjectId": true
+      },
+      "effect": "external",
+      "parallel": false
+    },
+    {
+      "id": "inbox.wait",
+      "handlerKey": "inbox.wait",
+      "exposure": {
+        "kind": "domain",
+        "domain": "inbox",
+        "action": "wait"
+      },
+      "group": "inbox",
+      "description": "Wait up to ten seconds for a changed context or the user finishing collaboration. A waiting response means a timeout, not user approval.",
+      "argsSchema": {
+        "type": "object",
+        "properties": {
+          "afterContextRevision": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "timeoutMs": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 10000
+          },
+          "marks": {
+            "type": "string",
+            "enum": [
+              "boxes",
+              "cells",
+              "summary"
+            ]
+          }
+        },
+        "required": [
+          "afterContextRevision"
+        ],
+        "additionalProperties": false
+      },
+      "example": {
+        "afterContextRevision": 0
+      },
+      "result": {
+        "kind": "json",
+        "summary": "Changed, timed out, finished or idle context with applicable request data."
+      },
+      "inputBudget": 131072,
+      "resultBudget": 3145728,
+      "model": {
+        "general": 29,
+        "dispatch": "execute",
+        "includeProjectId": true
+      },
+      "effect": "read",
+      "parallel": false
+    },
+    {
+      "id": "inbox.suggest_publish",
+      "handlerKey": "inbox.suggest_publish",
+      "exposure": {
+        "kind": "domain",
+        "domain": "inbox",
+        "action": "suggest_publish"
+      },
+      "group": "inbox",
+      "description": "Offer the user a publish review for the finished build. Requires at least 30 blocks and a signed-in gallery host. Only the user can approve and publish.",
+      "argsSchema": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 240
+          },
+          "opId": {
+            "$ref": "#/definitions/opId"
+          },
+          "guards": {
+            "$ref": "#/definitions/guards"
+          }
+        },
+        "required": [
+          "opId",
+          "guards"
+        ],
+        "additionalProperties": false
+      },
+      "example": {
+        "opId": "example",
+        "guards": {
+          "projectId": "example",
+          "revision": 0,
+          "contextRevision": 0
+        }
+      },
+      "result": {
+        "kind": "json",
+        "summary": "Whether Studio offered a user publication review."
+      },
+      "inputBudget": 131072,
+      "resultBudget": 3145728,
+      "model": {
+        "general": 30,
+        "dispatch": "execute",
+        "includeProjectId": true
+      },
+      "effect": "external",
+      "parallel": false
+    },
+    {
+      "id": "materials.search",
+      "handlerKey": "materials.search",
+      "exposure": {
+        "kind": "domain",
+        "domain": "materials",
+        "action": "search"
+      },
+      "group": "material",
+      "description": "Search vanilla and active mod blocks by name, ID, category, tags or measured color. For a mod block check its writable status, supported state values and defaults before constructing. Keep the full namespace from the result. Continue with nextOffset when present.",
+      "argsSchema": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string",
+            "maxLength": 100
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1024
+          },
+          "category": {
+            "type": "string",
+            "enum": [
+              "terrain",
+              "stone",
+              "wood",
+              "color",
+              "glass",
+              "detail",
+              "fence",
+              "wall",
+              "stairs",
+              "slab",
+              "redstone",
+              "plant"
+            ]
+          },
+          "tags": {
+            "type": "array",
+            "maxItems": 8,
+            "items": {
+              "type": "string",
+              "enum": [
+                "white",
+                "gray",
+                "black",
+                "beige",
+                "brown",
+                "red",
+                "orange",
+                "yellow",
+                "green",
+                "cyan",
+                "blue",
+                "purple",
+                "pink",
+                "light",
+                "dark",
+                "calm",
+                "busy",
+                "wood",
+                "stone",
+                "brick",
+                "tile",
+                "metal",
+                "copper",
+                "glass",
+                "ice",
+                "fabric",
+                "concrete",
+                "terracotta",
+                "earth",
+                "plant",
+                "ore",
+                "precious",
+                "polished",
+                "smooth",
+                "rough",
+                "mossy",
+                "cracked",
+                "chiseled",
+                "patterned",
+                "aged",
+                "full",
+                "light-source",
+                "transparent",
+                "functional",
+                "technical",
+                "recent",
+                "medieval",
+                "rustic",
+                "gothic",
+                "classical",
+                "modern",
+                "industrial",
+                "nordic",
+                "asian",
+                "tropical",
+                "desert",
+                "swamp",
+                "winter",
+                "ocean",
+                "cave",
+                "ancient",
+                "royal",
+                "cozy",
+                "natural",
+                "fantasy",
+                "eerie",
+                "nether",
+                "end"
+              ]
+            }
+          },
+          "tone": {
+            "type": "string",
+            "pattern": "^#[0-9a-fA-F]{6}$"
+          },
+          "since": {
+            "type": "string",
+            "pattern": "^\\d+\\.\\d+(\\.\\d+)?$"
+          },
+          "until": {
+            "type": "string",
+            "pattern": "^\\d+\\.\\d+(\\.\\d+)?$"
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "example": {},
+      "result": {
+        "kind": "json",
+        "summary": "Paged matching blocks, writable state values, defaults and measured tones."
+      },
+      "inputBudget": 131072,
+      "resultBudget": 3145728,
+      "model": {
+        "general": 31,
+        "workflow": 9,
+        "dispatch": "execute",
+        "includeProjectId": true
+      },
+      "effect": "read",
+      "parallel": true
+    },
+    {
+      "id": "materials.gradient",
+      "handlerKey": "materials.gradient",
+      "exposure": {
+        "kind": "domain",
+        "domain": "materials",
+        "action": "gradient"
+      },
+      "group": "material",
+      "description": "Plan a smooth OKLab gradient between two full block IDs using measured vanilla textures. Optionally limit intermediate blocks to material classes or explicit IDs.",
+      "argsSchema": {
+        "type": "object",
+        "properties": {
+          "from": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512
+          },
+          "to": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512
+          },
+          "steps": {
+            "type": "integer",
+            "minimum": 2,
+            "maximum": 16
+          },
+          "pool": {
+            "type": "array",
+            "maxItems": 256,
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            }
+          }
+        },
+        "required": [
+          "from",
+          "to"
+        ],
+        "additionalProperties": false
+      },
+      "example": {
+        "from": "example",
+        "to": "example"
+      },
+      "result": {
+        "kind": "json",
+        "summary": "Ordered palette states and tone measurements."
+      },
+      "inputBudget": 131072,
+      "resultBudget": 3145728,
+      "model": {
+        "general": 32,
+        "workflow": 10,
+        "dispatch": "execute",
+        "includeProjectId": true
+      },
+      "effect": "read",
+      "parallel": true
+    },
+    {
+      "id": "materials.family",
+      "handlerKey": "materials.family",
+      "exposure": {
+        "kind": "domain",
+        "domain": "materials",
+        "action": "family"
+      },
+      "group": "material",
+      "description": "Find the full material block, its native or borrowed forms, related variants, measured tone and material class from any block family member.",
+      "argsSchema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "additionalProperties": false
+      },
+      "example": {
+        "id": "example"
+      },
+      "result": {
+        "kind": "json",
+        "summary": "Block family with native, borrowed and related forms."
+      },
+      "inputBudget": 131072,
+      "resultBudget": 3145728,
+      "model": {
+        "general": 33,
+        "workflow": 11,
+        "dispatch": "execute",
+        "includeProjectId": true
+      },
+      "effect": "read",
+      "parallel": true
+    },
+    {
+      "id": "materials.support",
+      "handlerKey": "materials.support",
+      "exposure": {
+        "kind": "domain",
+        "domain": "materials",
+        "action": "support"
+      },
+      "group": "material",
+      "description": "Check named leaf parts for columns whose support lies below the part's own base. Filter by part path prefixes and optionally allow a vertical tolerance.",
+      "argsSchema": {
+        "type": "object",
+        "properties": {
+          "parts": {
+            "type": "array",
+            "maxItems": 32,
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 240
+            }
+          },
+          "tolerance": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 64
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 256
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "example": {},
+      "result": {
+        "kind": "json",
+        "summary": "Bounded support findings by structural part."
+      },
+      "inputBudget": 131072,
+      "resultBudget": 3145728,
+      "model": {
+        "general": 34,
+        "dispatch": "execute",
+        "includeProjectId": true
+      },
+      "effect": "read",
+      "parallel": true
+    },
+    {
+      "id": "materials.bill",
+      "handlerKey": "materials.bill",
+      "exposure": {
+        "kind": "domain",
+        "domain": "materials",
+        "action": "bill"
+      },
+      "group": "material",
+      "description": "Count survival items, stacks, shulker boxes and source tiers. Double slabs count twice and paired blocks count once. onlyVisible follows the current clip, hidden and isolated parts.",
+      "argsSchema": {
+        "type": "object",
+        "properties": {
+          "onlyVisible": {
+            "type": "boolean"
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "example": {},
+      "result": {
+        "kind": "json",
+        "summary": "Construction material counts grouped by inventory units."
+      },
+      "inputBudget": 131072,
+      "resultBudget": 3145728,
+      "model": {
+        "general": 35,
+        "dispatch": "execute",
+        "includeProjectId": true
+      },
+      "effect": "read",
+      "parallel": true
+    },
+    {
+      "id": "materials.feasibility",
+      "handlerKey": "materials.feasibility",
+      "exposure": {
+        "kind": "domain",
+        "domain": "materials",
+        "action": "feasibility"
+      },
+      "group": "material",
+      "description": "Estimate survival gathering, building and terraforming time solo or with three players. Includes material tiers, progression, useful farms and assumptions. onlyVisible uses the current view.",
+      "argsSchema": {
+        "type": "object",
+        "properties": {
+          "onlyVisible": {
+            "type": "boolean"
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "example": {},
+      "result": {
+        "kind": "json",
+        "summary": "Resource and construction effort estimates."
+      },
+      "inputBudget": 131072,
+      "resultBudget": 3145728,
+      "model": {
+        "general": 36,
+        "dispatch": "execute",
+        "includeProjectId": true
+      },
+      "effect": "read",
+      "parallel": true
+    },
+    {
+      "id": "program.capabilities",
+      "handlerKey": "program.capabilities",
+      "exposure": {
+        "kind": "domain",
+        "domain": "program",
+        "action": "capabilities"
+      },
+      "group": "program",
+      "description": "Discover the scoped_v2 program API and local budgets, or expand one to four capability topics.",
+      "argsSchema": {
+        "type": "object",
+        "properties": {
+          "topic": {
+            "$ref": "#/definitions/programTopic"
+          },
+          "topics": {
+            "type": "array",
+            "items": {
+              "$ref": "#/definitions/programTopic"
+            },
+            "minItems": 1,
+            "maxItems": 4
+          }
+        },
+        "required": [],
+        "not": {
+          "required": [
+            "topic",
+            "topics"
+          ]
+        },
+        "additionalProperties": false
+      },
+      "example": {},
+      "result": {
+        "kind": "json",
+        "summary": "The scoped_v2 engine, sandbox limits, topic index and documentation for requested topics."
+      },
+      "inputBudget": 131072,
+      "resultBudget": 3145728,
+      "model": {
+        "general": 37,
+        "workflow": 12,
+        "dispatch": "execute",
+        "includeProjectId": true
+      },
+      "effect": "read",
+      "parallel": true
+    },
+    {
+      "id": "program.example",
+      "handlerKey": "program.example",
+      "exposure": {
+        "kind": "domain",
+        "domain": "program",
+        "action": "example"
+      },
+      "group": "program",
+      "description": "List runnable scoped_v2 construction examples or read one by ID. Start with standalone_plot for a free preview. The named workflow examples include guide and material fixtures.",
+      "argsSchema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "enum": [
+              "standalone_plot",
+              "lantern_pavilion",
+              "canton_tower_loft",
+              "switchback_stair",
+              "staggered_tower_windows",
+              "mirrored_arcade_ring",
+              "masonry_glyph",
+              "hip_roof_skylight"
+            ]
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "example": {
+        "id": "standalone_plot"
+      },
+      "result": {
+        "kind": "json",
+        "summary": "Example index, or runnable source and its fixture metadata."
+      },
+      "inputBudget": 131072,
+      "resultBudget": 3145728,
+      "model": {
+        "general": 38,
+        "workflow": 13,
+        "dispatch": "execute",
+        "includeProjectId": true,
+        "largeResult": true
+      },
+      "effect": "read",
+      "parallel": true
+    },
+    {
+      "id": "program.recipe",
+      "handlerKey": "program.recipe",
+      "exposure": {
+        "kind": "domain",
+        "domain": "program",
+        "action": "recipe"
+      },
+      "group": "program",
+      "description": "Read the latest source, seed and named regions at the active project history position.",
+      "argsSchema": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "example": {},
+      "result": {
+        "kind": "json",
+        "summary": "Recipe, seed, and saved named regions for the current history position."
+      },
+      "inputBudget": 131072,
+      "resultBudget": 3145728,
+      "model": {
+        "general": 39,
+        "dispatch": "execute",
+        "includeProjectId": true,
+        "largeResult": true
+      },
+      "effect": "read",
+      "parallel": true
+    },
+    {
+      "id": "program.preview",
+      "handlerKey": "program.preview",
+      "exposure": {
+        "kind": "domain",
+        "domain": "program",
+        "action": "preview"
+      },
+      "group": "program",
+      "description": "Run scoped_v2 JavaScript and stage a patch, parts and recipe. Use the default plot or supply a named guide with macro and guideId. Inspect the candidate before edit_commit. Use workflowTarget to request a read-only strict exterior candidate for its authorized node.",
+      "argsSchema": {
+        "type": "object",
+        "properties": {
+          "code": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 160000
+          },
+          "seed": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295,
+            "description": "Unsigned 32-bit seed. The default is 42."
+          },
+          "label": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100
+          },
+          "opId": {
+            "$ref": "#/definitions/opId"
+          },
+          "guards": {
+            "$ref": "#/definitions/guards"
+          },
+          "macro": {
+            "type": "object",
+            "properties": {
+              "guides": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "guideId": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 256
+                    },
+                    "name": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 1024
+                    },
+                    "parentId": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 256
+                    },
+                    "kind": {
+                      "type": "string",
+                      "enum": [
+                        "mass",
+                        "foundation",
+                        "shell",
+                        "roof",
+                        "floor",
+                        "stair",
+                        "opening"
+                      ]
+                    },
+                    "boxes": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/definitions/programGuideBox"
+                      },
+                      "minItems": 1,
+                      "maxItems": 64
+                    },
+                    "front": {
+                      "type": "string",
+                      "enum": [
+                        "+x",
+                        "-x",
+                        "+z",
+                        "-z"
+                      ]
+                    },
+                    "storeyId": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 256
+                    },
+                    "zoneIntent": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 1024
+                    },
+                    "roofProfile": {
+                      "type": "object",
+                      "properties": {
+                        "style": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 256
+                        },
+                        "pitch": {
+                          "type": "number"
+                        },
+                        "ridgeAxis": {
+                          "type": "string",
+                          "enum": [
+                            "x",
+                            "z"
+                          ]
+                        },
+                        "eaveY": {
+                          "type": "integer",
+                          "minimum": 0
+                        }
+                      },
+                      "required": [],
+                      "additionalProperties": false
+                    },
+                    "loftProfile": {
+                      "type": "object",
+                      "properties": {
+                        "kind": {
+                          "type": "string",
+                          "enum": [
+                            "ellipse"
+                          ]
+                        },
+                        "center": {
+                          "type": "object",
+                          "properties": {
+                            "x": {
+                              "type": "number"
+                            },
+                            "z": {
+                              "type": "number"
+                            }
+                          },
+                          "required": [
+                            "x",
+                            "z"
+                          ],
+                          "additionalProperties": false
+                        },
+                        "interpolation": {
+                          "type": "string",
+                          "enum": [
+                            "linear"
+                          ]
+                        },
+                        "slices": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "y": {
+                                "type": "number",
+                                "minimum": 0
+                              },
+                              "cx": {
+                                "type": "number"
+                              },
+                              "cz": {
+                                "type": "number"
+                              },
+                              "rx": {
+                                "type": "number",
+                                "minimum": 0
+                              },
+                              "rz": {
+                                "type": "number",
+                                "minimum": 0
+                              },
+                              "yaw": {
+                                "type": "number",
+                                "minimum": -1440,
+                                "maximum": 1440
+                              }
+                            },
+                            "required": [
+                              "y",
+                              "rx",
+                              "rz"
+                            ],
+                            "additionalProperties": false
+                          },
+                          "minItems": 2,
+                          "maxItems": 64
+                        }
+                      },
+                      "required": [
+                        "kind",
+                        "slices"
+                      ],
+                      "additionalProperties": false
+                    },
+                    "layoutFeature": {
+                      "type": "string",
+                      "enum": [
+                        "column_axis",
+                        "stair_edge"
+                      ]
+                    },
+                    "openingIntent": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 1024
+                    },
+                    "symmetryIntent": {
+                      "type": "boolean"
+                    },
+                    "surfaceTreatment": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 1024
+                    }
+                  },
+                  "required": [
+                    "guideId",
+                    "name",
+                    "kind",
+                    "boxes"
+                  ],
+                  "additionalProperties": false
+                },
+                "minItems": 1,
+                "maxItems": 256
+              },
+              "storeys": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "storeyId": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 256
+                    },
+                    "floor": {
+                      "$ref": "#/definitions/programGuideBox"
+                    },
+                    "surfaceY": {
+                      "type": "number"
+                    },
+                    "nextFloorBottomY": {
+                      "type": "integer",
+                      "minimum": 1
+                    }
+                  },
+                  "required": [
+                    "storeyId",
+                    "floor",
+                    "surfaceY",
+                    "nextFloorBottomY"
+                  ],
+                  "additionalProperties": false
+                },
+                "minItems": 0,
+                "maxItems": 256
+              },
+              "front": {
+                "type": "string",
+                "enum": [
+                  "+x",
+                  "-x",
+                  "+z",
+                  "-z"
+                ]
+              },
+              "eaveY": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "bays": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "guideId": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 256
+                    },
+                    "axis": {
+                      "type": "string",
+                      "enum": [
+                        "x",
+                        "z"
+                      ]
+                    },
+                    "stride": {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    "postWidth": {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    "exempt": {
+                      "type": "boolean"
+                    },
+                    "symmetryIntent": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "guideId",
+                    "axis",
+                    "stride",
+                    "postWidth"
+                  ],
+                  "additionalProperties": false
+                },
+                "minItems": 0,
+                "maxItems": 512
+              }
+            },
+            "required": [
+              "guides",
+              "storeys",
+              "front"
+            ],
+            "additionalProperties": false,
+            "description": "Temporary macro geometry. Supply guideId to select a guide in this layout. Studio validates the geometry against the current write area."
+          },
+          "guideId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256,
+            "description": "ID of the guide in macro whose box union bounds the preview."
+          },
+          "materials": {
+            "type": "object",
+            "description": "Up to 64 @role bindings to namespaced block IDs or states from the active material catalog.",
+            "maxProperties": 64,
+            "patternProperties": {
+              "^@[a-z][a-z0-9_-]{0,47}$": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 512,
+                "pattern": "^[a-z0-9_.-]+:[a-z0-9/_.-]+($|\\[)"
+              }
+            },
+            "additionalProperties": false
+          },
+          "autoConnect": {
+            "type": "boolean",
+            "description": "Recompute connections within the candidate's writable cells. Defaults to false."
+          },
+          "allowOverwriteUnowned": {
+            "type": "boolean",
+            "description": "Allow this preview to replace existing unowned blocks in its write area. Defaults to false."
+          },
+          "workflowTarget": {
+            "type": "object",
+            "description": "Requested part and guide for a strict exterior workflow preview. Studio verifies both against the active workflow node.",
+            "properties": {
+              "partId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256
+              },
+              "guideId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256
+              }
+            },
+            "required": [
+              "partId",
+              "guideId"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "code",
+          "label",
+          "opId",
+          "guards"
+        ],
+        "additionalProperties": false,
+        "anyOf": [
+          {
+            "required": [
+              "macro",
+              "guideId"
+            ]
+          },
+          {
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "macro"
+                  ]
+                },
+                {
+                  "required": [
+                    "guideId"
+                  ]
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "example": {
+        "code": "voxel.scope(\"plot\", () =>\n  voxel.block(0, 0, 0, \"minecraft:stone\"));",
+        "label": "Stand-alone plot",
+        "opId": "example",
+        "guards": {
+          "projectId": "example",
+          "revision": 0,
+          "contextRevision": 0
+        }
+      },
+      "result": {
+        "kind": "json",
+        "summary": "Uncommitted patch summary, previewId, expiry and planned named regions."
+      },
+      "inputBudget": 4194304,
+      "resultBudget": 3145728,
+      "model": {
+        "general": 40,
+        "dispatch": "stage",
+        "correctRequired": true,
+        "includeProjectId": true,
+        "argumentBytes": 4194304
+      },
+      "effect": "stage",
+      "parallel": false
+    },
+    {
+      "id": "edit_discard",
+      "handlerKey": "edit_discard",
+      "exposure": {
+        "kind": "core",
+        "name": "edit_discard"
+      },
+      "group": "program",
+      "description": "Release the specified pending candidate. Use a separate stable opId.",
+      "argsSchema": {
+        "type": "object",
+        "properties": {
+          "opId": {
+            "$ref": "#/definitions/opId"
+          },
+          "previewId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80
+          }
+        },
+        "required": [
+          "opId",
+          "previewId"
+        ],
+        "additionalProperties": false
+      },
+      "example": {
+        "opId": "example",
+        "previewId": "candidate"
+      },
+      "result": {
+        "kind": "json"
+      },
+      "inputBudget": 131072,
+      "resultBudget": 3145728,
+      "model": {
+        "afterFinish": true
+      },
+      "effect": "session",
+      "parallel": false
+    },
+    {
+      "id": "project.upload_chunk",
+      "handlerKey": "project.upload_chunk",
+      "exposure": {
+        "kind": "domain",
+        "domain": "project",
+        "action": "upload_chunk"
+      },
+      "group": "program",
+      "description": "Store one GMV1 chunk for this project and session. Allows retransmission and out-of-order indices. This does not change the scene.",
+      "argsSchema": {
+        "type": "object",
+        "properties": {
+          "uploadId": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{4,64}$"
+          },
+          "index": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "total": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 64
+          },
+          "data": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 600000
+          },
+          "opId": {
+            "$ref": "#/definitions/opId"
+          }
+        },
+        "required": [
+          "uploadId",
+          "index",
+          "total",
+          "data",
+          "opId"
+        ],
+        "additionalProperties": false
+      },
+      "example": {
+        "uploadId": "example",
+        "index": 0,
+        "total": 1,
+        "data": "example",
+        "opId": "example"
+      },
+      "result": {
+        "kind": "json",
+        "summary": "Received and missing chunk indices."
+      },
+      "inputBudget": 4194304,
+      "resultBudget": 3145728,
+      "model": {
+        "general": 43,
+        "dispatch": "execute",
+        "includeProjectId": true,
+        "argumentBytes": 4194304
+      },
+      "effect": "transfer",
+      "parallel": false
+    },
+    {
+      "id": "project.preview_import",
+      "handlerKey": "project.preview_import",
+      "exposure": {
+        "kind": "domain",
+        "domain": "project",
+        "action": "preview_import"
+      },
+      "group": "program",
+      "description": "Validate a complete GMV1 upload and stage a merge or replacement. Inspect the candidate, then use edit_commit to write it once.",
+      "argsSchema": {
+        "type": "object",
+        "properties": {
+          "uploadId": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{4,64}$"
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "merge",
+              "replace"
+            ]
+          },
+          "label": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100
+          },
+          "opId": {
+            "$ref": "#/definitions/opId"
+          },
+          "guards": {
+            "$ref": "#/definitions/guards"
+          }
+        },
+        "required": [
+          "uploadId",
+          "label",
+          "opId",
+          "guards"
+        ],
+        "additionalProperties": false
+      },
+      "example": {
+        "uploadId": "example",
+        "label": "example",
+        "opId": "example",
+        "guards": {
+          "projectId": "example",
+          "revision": 0,
+          "contextRevision": 0
+        }
+      },
+      "result": {
+        "kind": "json",
+        "summary": "Candidate ID, expiry, imported cell count and proposed diff."
+      },
+      "inputBudget": 131072,
+      "resultBudget": 3145728,
+      "model": {
+        "general": 44,
+        "dispatch": "stage",
+        "correctRequired": true,
+        "includeProjectId": true
+      },
+      "effect": "stage",
+      "parallel": false,
+      "timeout": "long"
+    },
+    {
+      "id": "navigation.set_spawn",
+      "handlerKey": "navigation.set_spawn",
+      "exposure": {
+        "kind": "domain",
+        "domain": "navigation",
+        "action": "set_spawn"
+      },
+      "group": "navigation",
+      "description": "Save or clear a supported first-person entry cell inside the occupied build. Supply fresh project, revision and context guards.",
+      "argsSchema": {
+        "type": "object",
+        "properties": {
+          "spawn": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "x": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "y": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "z": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "facing": {
+                    "type": "string",
+                    "enum": [
+                      "north",
+                      "south",
+                      "east",
+                      "west"
+                    ]
+                  }
+                },
+                "required": [
+                  "x",
+                  "y",
+                  "z",
+                  "facing"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "null",
+                "enum": [
+                  null
+                ]
+              }
+            ]
+          },
+          "opId": {
+            "$ref": "#/definitions/opId"
+          },
+          "guards": {
+            "$ref": "#/definitions/guards"
+          }
+        },
+        "required": [
+          "spawn",
+          "opId",
+          "guards"
+        ],
+        "additionalProperties": false
+      },
+      "example": {
+        "spawn": {
+          "x": 0,
+          "y": 0,
+          "z": 0,
+          "facing": "north"
+        },
+        "opId": "example",
+        "guards": {
+          "projectId": "example",
+          "revision": 0,
+          "contextRevision": 0
+        }
+      },
+      "result": {
+        "kind": "json",
+        "summary": "Saved spawn, resolved feet position and revision."
+      },
+      "inputBudget": 131072,
+      "resultBudget": 3145728,
+      "model": {
+        "general": 45,
+        "dispatch": "workspace",
+        "confirm": true,
+        "correctRequired": true,
+        "includeProjectId": true
+      },
+      "effect": "durable",
+      "parallel": false
+    },
+    {
+      "id": "navigation.walk",
+      "handlerKey": "navigation.walk",
+      "exposure": {
+        "kind": "domain",
+        "domain": "navigation",
+        "action": "walk"
+      },
+      "group": "navigation",
+      "description": "Enter first-person walk at the saved or a safe supported spawn. Blocks stay unchanged.",
+      "argsSchema": {
+        "type": "object",
+        "properties": {
+          "opId": {
+            "$ref": "#/definitions/opId"
+          },
+          "guards": {
+            "$ref": "#/definitions/guards"
+          }
+        },
+        "required": [
+          "opId",
+          "guards"
+        ],
+        "additionalProperties": false
+      },
+      "example": {
+        "opId": "example",
+        "guards": {
+          "projectId": "example",
+          "revision": 0,
+          "contextRevision": 0
+        }
+      },
+      "result": {
+        "kind": "json",
+        "summary": "Walking state, camera entry position and input guidance."
+      },
+      "inputBudget": 131072,
+      "resultBudget": 3145728,
+      "model": {
+        "general": 46,
+        "dispatch": "execute",
+        "includeProjectId": true
+      },
+      "effect": "session",
+      "parallel": false
+    },
+    {
+      "id": "navigation.set_tour",
+      "handlerKey": "navigation.set_tour",
+      "exposure": {
+        "kind": "domain",
+        "domain": "navigation",
+        "action": "set_tour"
+      },
+      "group": "navigation",
+      "description": "Save or clear an authored route of 2 to 64 stops with position, target, travel, hold, glance and field of view. Reports collisions and timing.",
+      "argsSchema": {
+        "type": "object",
+        "properties": {
+          "stops": {
+            "anyOf": [
+              {
+                "type": "array",
+                "minItems": 2,
+                "maxItems": 64,
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "position": {
+                      "type": "object",
+                      "properties": {
+                        "x": {
+                          "type": "number",
+                          "minimum": -9999,
+                          "maximum": 9999
+                        },
+                        "y": {
+                          "type": "number",
+                          "minimum": -9999,
+                          "maximum": 9999
+                        },
+                        "z": {
+                          "type": "number",
+                          "minimum": -9999,
+                          "maximum": 9999
+                        }
+                      },
+                      "required": [
+                        "x",
+                        "y",
+                        "z"
+                      ],
+                      "additionalProperties": false
+                    },
+                    "target": {
+                      "type": "object",
+                      "properties": {
+                        "x": {
+                          "type": "number",
+                          "minimum": -9999,
+                          "maximum": 9999
+                        },
+                        "y": {
+                          "type": "number",
+                          "minimum": -9999,
+                          "maximum": 9999
+                        },
+                        "z": {
+                          "type": "number",
+                          "minimum": -9999,
+                          "maximum": 9999
+                        }
+                      },
+                      "required": [
+                        "x",
+                        "y",
+                        "z"
+                      ],
+                      "additionalProperties": false
+                    },
+                    "travel": {
+                      "type": "number",
+                      "minimum": 0,
+                      "maximum": 60
+                    },
+                    "hold": {
+                      "type": "number",
+                      "minimum": 0,
+                      "maximum": 30
+                    },
+                    "look": {
+                      "type": "number",
+                      "minimum": 0,
+                      "maximum": 240
+                    },
+                    "fov": {
+                      "type": "number",
+                      "minimum": 25,
+                      "maximum": 90
+                    },
+                    "label": {
+                      "type": "string",
+                      "maxLength": 60
+                    }
+                  },
+                  "required": [
+                    "position",
+                    "target"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              {
+                "type": "null",
+                "enum": [
+                  null
+                ]
+              }
+            ]
+          },
+          "opId": {
+            "$ref": "#/definitions/opId"
+          },
+          "guards": {
+            "$ref": "#/definitions/guards"
+          }
+        },
+        "required": [
+          "stops",
+          "opId",
+          "guards"
+        ],
+        "additionalProperties": false
+      },
+      "example": {
+        "stops": [
+          {
+            "position": {
+              "x": 0,
+              "y": 0,
+              "z": 0
+            },
+            "target": {
+              "x": 0,
+              "y": 0,
+              "z": 0
+            }
+          },
+          {
+            "position": {
+              "x": 0,
+              "y": 0,
+              "z": 0
+            },
+            "target": {
+              "x": 0,
+              "y": 0,
+              "z": 0
+            }
+          }
+        ],
+        "opId": "example",
+        "guards": {
+          "projectId": "example",
+          "revision": 0,
+          "contextRevision": 0
+        }
+      },
+      "result": {
+        "kind": "json",
+        "summary": "Saved revision and measured or cleared tour."
+      },
+      "inputBudget": 131072,
+      "resultBudget": 3145728,
+      "model": {
+        "general": 47,
+        "dispatch": "workspace",
+        "confirm": true,
+        "correctRequired": true,
+        "includeProjectId": true
+      },
+      "effect": "durable",
+      "parallel": false
+    },
+    {
+      "id": "navigation.tour",
+      "handlerKey": "navigation.tour",
+      "exposure": {
+        "kind": "domain",
+        "domain": "navigation",
+        "action": "tour"
+      },
+      "group": "navigation",
+      "description": "Read the saved route's stops, exact timing and schema version.",
+      "argsSchema": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "example": {},
+      "result": {
+        "kind": "json",
+        "summary": "Saved stops, timing, and schema version."
+      },
+      "inputBudget": 131072,
+      "resultBudget": 3145728,
+      "model": {
+        "general": 48,
+        "dispatch": "execute",
+        "includeProjectId": true
+      },
+      "effect": "read",
+      "parallel": true
+    },
+    {
+      "id": "navigation.check_tour",
+      "handlerKey": "navigation.check_tour",
+      "exposure": {
+        "kind": "domain",
+        "domain": "navigation",
+        "action": "check_tour"
+      },
+      "group": "navigation",
+      "description": "Test the saved or supplied route against current blocks with camera clearance and explicit cuts.",
+      "argsSchema": {
+        "type": "object",
+        "properties": {
+          "stops": {
+            "type": "array",
+            "minItems": 2,
+            "maxItems": 64,
+            "items": {
+              "type": "object",
+              "properties": {
+                "position": {
+                  "type": "object",
+                  "properties": {
+                    "x": {
+                      "type": "number",
+                      "minimum": -9999,
+                      "maximum": 9999
+                    },
+                    "y": {
+                      "type": "number",
+                      "minimum": -9999,
+                      "maximum": 9999
+                    },
+                    "z": {
+                      "type": "number",
+                      "minimum": -9999,
+                      "maximum": 9999
+                    }
+                  },
+                  "required": [
+                    "x",
+                    "y",
+                    "z"
+                  ],
+                  "additionalProperties": false
+                },
+                "target": {
+                  "type": "object",
+                  "properties": {
+                    "x": {
+                      "type": "number",
+                      "minimum": -9999,
+                      "maximum": 9999
+                    },
+                    "y": {
+                      "type": "number",
+                      "minimum": -9999,
+                      "maximum": 9999
+                    },
+                    "z": {
+                      "type": "number",
+                      "minimum": -9999,
+                      "maximum": 9999
+                    }
+                  },
+                  "required": [
+                    "x",
+                    "y",
+                    "z"
+                  ],
+                  "additionalProperties": false
+                },
+                "travel": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 60
+                },
+                "hold": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 30
+                },
+                "look": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 240
+                },
+                "fov": {
+                  "type": "number",
+                  "minimum": 25,
+                  "maximum": 90
+                },
+                "label": {
+                  "type": "string",
+                  "maxLength": 60
+                }
+              },
+              "required": [
+                "position",
+                "target"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "example": {},
+      "result": {
+        "kind": "json",
+        "summary": "Clearance, collisions, and transition results."
+      },
+      "inputBudget": 131072,
+      "resultBudget": 3145728,
+      "model": {
+        "general": 49,
+        "dispatch": "execute",
+        "includeProjectId": true
+      },
+      "effect": "read",
+      "parallel": true
+    },
+    {
+      "id": "navigation.play_tour",
+      "handlerKey": "navigation.play_tour",
+      "exposure": {
+        "kind": "domain",
+        "domain": "navigation",
+        "action": "play_tour"
+      },
+      "group": "navigation",
+      "description": "Play an authored or automatic route in Studio. Recording the authored route renders a local 1080p MP4.",
+      "argsSchema": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "route",
+              "orbit",
+              "flyover",
+              "reveal",
+              "cutaway"
+            ]
+          },
+          "record": {
+            "type": "boolean"
+          },
+          "seconds": {
+            "type": "integer",
+            "minimum": 4,
+            "maximum": 60
+          },
+          "opId": {
+            "$ref": "#/definitions/opId"
+          },
+          "guards": {
+            "$ref": "#/definitions/guards"
+          }
+        },
+        "required": [
+          "opId",
+          "guards"
+        ],
+        "additionalProperties": false
+      },
+      "example": {
+        "opId": "example",
+        "guards": {
+          "projectId": "example",
+          "revision": 0,
+          "contextRevision": 0
+        }
+      },
+      "result": {
+        "kind": "json",
+        "summary": "Playback or recording status and applicable controls."
+      },
+      "inputBudget": 131072,
+      "resultBudget": 3145728,
+      "model": {
+        "general": 50,
+        "dispatch": "execute",
+        "includeProjectId": true
+      },
+      "effect": "session",
+      "parallel": false,
+      "variants": [
+        {
+          "when": {
+            "field": "record",
+            "equals": true
+          },
+          "effect": "external",
+          "parallel": false
+        }
+      ]
+    },
+    {
+      "id": "navigation.redstone",
+      "handlerKey": "navigation.redstone",
+      "exposure": {
+        "kind": "domain",
+        "domain": "navigation",
+        "action": "redstone"
+      },
+      "group": "navigation",
+      "description": "Control the temporary redstone trial, step game ticks, use a component or inspect dynamic states. Relevant cell results include sculk phase and vibration frequency, note instrument and pitch, or remaining TNT fuse ticks. Saved blocks are unchanged.",
+      "argsSchema": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "start",
+              "pause",
+              "step",
+              "reset",
+              "use",
+              "status"
+            ]
+          },
+          "ticks": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 72000
+          },
+          "tps": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 200
+          },
+          "cell": {
+            "type": "object",
+            "properties": {
+              "x": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "y": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "z": {
+                "type": "integer",
+                "minimum": 0
+              }
+            },
+            "required": [
+              "x",
+              "y",
+              "z"
+            ],
+            "additionalProperties": false
+          },
+          "remove": {
+            "type": "boolean"
+          },
+          "cells": {
+            "type": "array",
+            "maxItems": 256,
+            "items": {
+              "type": "object",
+              "properties": {
+                "x": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "y": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "z": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              },
+              "required": [
+                "x",
+                "y",
+                "z"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "opId": {
+            "$ref": "#/definitions/opId"
+          },
+          "guards": {
+            "$ref": "#/definitions/guards"
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "additionalProperties": false,
+        "allOf": [
+          {
+            "anyOf": [
+              {
+                "properties": {
+                  "action": {
+                    "const": "status"
+                  }
+                },
+                "not": {
+                  "anyOf": [
+                    {
+                      "required": [
+                        "opId"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "guards"
+                      ]
+                    }
+                  ]
+                }
+              },
+              {
+                "not": {
+                  "properties": {
+                    "action": {
+                      "const": "status"
+                    }
+                  }
+                },
+                "required": [
+                  "opId",
+                  "guards"
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "example": {
+        "action": "start",
+        "opId": "example",
+        "guards": {
+          "projectId": "example",
+          "revision": 0,
+          "contextRevision": 0
+        }
+      },
+      "result": {
+        "kind": "json",
+        "summary": "Trial status and requested dynamic cell states."
+      },
+      "inputBudget": 131072,
+      "resultBudget": 3145728,
+      "model": {
+        "general": 51,
+        "dispatch": "execute",
+        "includeProjectId": true
+      },
+      "effect": "session",
+      "parallel": false,
+      "variants": [
+        {
+          "when": {
+            "field": "action",
+            "equals": "status"
+          },
+          "effect": "read",
+          "parallel": true,
+          "example": {
+            "action": "status"
+          }
+        }
+      ]
+    },
+    {
+      "id": "construction.set_components",
+      "handlerKey": "construction.set_components",
+      "exposure": {
+        "kind": "domain",
+        "domain": "construction",
+        "action": "set_components"
+      },
+      "group": "structure",
+      "description": "Replace the manual components with a project-local collection of named parts. Define each component by inclusive boxes and exact cells, optionally filtered by block ID. Recipe parts remain available.",
+      "argsSchema": {
+        "type": "object",
+        "properties": {
+          "components": {
+            "type": "array",
+            "maxItems": 256,
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 48
+                },
+                "name": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 80
+                },
+                "parent": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 48
+                },
+                "group": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 48
+                },
+                "boxes": {
+                  "type": "array",
+                  "maxItems": 64,
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "from": {
+                        "type": "object",
+                        "properties": {
+                          "x": {
+                            "type": "integer",
+                            "minimum": 0
+                          },
+                          "y": {
+                            "type": "integer",
+                            "minimum": 0
+                          },
+                          "z": {
+                            "type": "integer",
+                            "minimum": 0
+                          }
+                        },
+                        "required": [
+                          "x",
+                          "y",
+                          "z"
+                        ],
+                        "additionalProperties": false
+                      },
+                      "to": {
+                        "type": "object",
+                        "properties": {
+                          "x": {
+                            "type": "integer",
+                            "minimum": 0
+                          },
+                          "y": {
+                            "type": "integer",
+                            "minimum": 0
+                          },
+                          "z": {
+                            "type": "integer",
+                            "minimum": 0
+                          }
+                        },
+                        "required": [
+                          "x",
+                          "y",
+                          "z"
+                        ],
+                        "additionalProperties": false
+                      }
+                    },
+                    "required": [
+                      "from",
+                      "to"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                "cells": {
+                  "type": "array",
+                  "maxItems": 200000,
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "x": {
+                        "type": "integer",
+                        "minimum": 0
+                      },
+                      "y": {
+                        "type": "integer",
+                        "minimum": 0
+                      },
+                      "z": {
+                        "type": "integer",
+                        "minimum": 0
+                      }
+                    },
+                    "required": [
+                      "x",
+                      "y",
+                      "z"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                "blocks": {
+                  "type": "array",
+                  "minItems": 1,
+                  "maxItems": 64,
+                  "items": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 512
+                  }
+                },
+                "note": {
+                  "type": "string",
+                  "maxLength": 300
+                }
+              },
+              "required": [
+                "id",
+                "name"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "opId": {
+            "$ref": "#/definitions/opId"
+          },
+          "guards": {
+            "$ref": "#/definitions/guards"
+          }
+        },
+        "required": [
+          "components",
+          "opId",
+          "guards"
+        ],
+        "additionalProperties": false
+      },
+      "example": {
+        "components": [],
+        "opId": "example",
+        "guards": {
+          "projectId": "example",
+          "revision": 0,
+          "contextRevision": 0
+        }
+      },
+      "result": {
+        "kind": "json",
+        "summary": "Saved revision and number of manual components."
+      },
+      "inputBudget": 131072,
+      "resultBudget": 3145728,
+      "model": {
+        "general": 52,
+        "dispatch": "workspace",
+        "confirm": true,
+        "correctRequired": true,
+        "includeProjectId": true
+      },
+      "effect": "durable",
+      "parallel": false
+    },
+    {
+      "id": "construction.set_selection",
+      "handlerKey": "construction.set_selection",
+      "exposure": {
+        "kind": "domain",
+        "domain": "construction",
+        "action": "set_selection"
+      },
+      "group": "structure",
+      "description": "Set or clear the shared cuboid selection. A user-locked selection can only be changed by the user.",
+      "argsSchema": {
+        "type": "object",
+        "properties": {
+          "box": {
+            "type": "object",
+            "properties": {
+              "from": {
+                "type": "object",
+                "properties": {
+                  "x": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "y": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "z": {
+                    "type": "integer",
+                    "minimum": 0
+                  }
+                },
+                "required": [
+                  "x",
+                  "y",
+                  "z"
+                ],
+                "additionalProperties": false
+              },
+              "to": {
+                "type": "object",
+                "properties": {
+                  "x": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "y": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "z": {
+                    "type": "integer",
+                    "minimum": 0
+                  }
+                },
+                "required": [
+                  "x",
+                  "y",
+                  "z"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "required": [
+              "from",
+              "to"
+            ],
+            "additionalProperties": false
+          },
+          "clear": {
+            "type": "boolean"
+          },
+          "opId": {
+            "$ref": "#/definitions/opId"
+          },
+          "guards": {
+            "$ref": "#/definitions/guards"
+          }
+        },
+        "required": [
+          "opId",
+          "guards"
+        ],
+        "additionalProperties": false
+      },
+      "example": {
+        "opId": "example",
+        "guards": {
+          "projectId": "example",
+          "revision": 0,
+          "contextRevision": 0
+        }
+      },
+      "result": {
+        "kind": "json",
+        "summary": "Scene state and the new context revision."
+      },
+      "inputBudget": 131072,
+      "resultBudget": 3145728,
+      "model": {
+        "general": 53,
+        "dispatch": "execute",
+        "includeProjectId": true,
+        "selectionChange": {
+          "clearField": "clear"
+        },
+        "captureScope": true
+      },
+      "effect": "session",
+      "parallel": false
+    },
+    {
+      "id": "construction.set_view",
+      "handlerKey": "construction.set_view",
+      "exposure": {
+        "kind": "domain",
+        "domain": "construction",
+        "action": "set_view"
+      },
+      "group": "structure",
+      "description": "Set the shared viewport, tools, camera, clipping, focus, grid, hidden components or dialog without editing the building.",
+      "argsSchema": {
+        "type": "object",
+        "properties": {
+          "fov": {
+            "type": "number",
+            "minimum": 25,
+            "maximum": 90
+          },
+          "camera": {
+            "type": "string",
+            "enum": [
+              "perspective",
+              "front",
+              "back",
+              "left",
+              "right",
+              "top",
+              "bottom"
+            ]
+          },
+          "maxLayer": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "block": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512
+          },
+          "tool": {
+            "type": "string",
+            "enum": [
+              "orbit",
+              "block",
+              "select",
+              "mask",
+              "unmask",
+              "surface",
+              "unsurface",
+              "smart",
+              "unsmart"
+            ]
+          },
+          "brushSize": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 24
+          },
+          "brushSpace": {
+            "type": "boolean"
+          },
+          "blocksOpen": {
+            "type": "boolean"
+          },
+          "buildOpen": {
+            "type": "boolean"
+          },
+          "grid": {
+            "type": "boolean"
+          },
+          "section": {
+            "type": "object",
+            "properties": {
+              "from": {
+                "type": "object",
+                "properties": {
+                  "x": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "y": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "z": {
+                    "type": "integer",
+                    "minimum": 0
+                  }
+                },
+                "required": [
+                  "x",
+                  "y",
+                  "z"
+                ],
+                "additionalProperties": false
+              },
+              "to": {
+                "type": "object",
+                "properties": {
+                  "x": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "y": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "z": {
+                    "type": "integer",
+                    "minimum": 0
+                  }
+                },
+                "required": [
+                  "x",
+                  "y",
+                  "z"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "required": [
+              "from",
+              "to"
+            ],
+            "additionalProperties": false
+          },
+          "focus": {
+            "type": "object",
+            "properties": {
+              "from": {
+                "type": "object",
+                "properties": {
+                  "x": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "y": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "z": {
+                    "type": "integer",
+                    "minimum": 0
+                  }
+                },
+                "required": [
+                  "x",
+                  "y",
+                  "z"
+                ],
+                "additionalProperties": false
+              },
+              "to": {
+                "type": "object",
+                "properties": {
+                  "x": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "y": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "z": {
+                    "type": "integer",
+                    "minimum": 0
+                  }
+                },
+                "required": [
+                  "x",
+                  "y",
+                  "z"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "required": [
+              "from",
+              "to"
+            ],
+            "additionalProperties": false
+          },
+          "clearSection": {
+            "type": "boolean"
+          },
+          "clearFocus": {
+            "type": "boolean"
+          },
+          "pose": {
+            "type": "object",
+            "properties": {
+              "position": {
+                "type": "object",
+                "properties": {
+                  "x": {
+                    "type": "number",
+                    "minimum": -9999,
+                    "maximum": 9999
+                  },
+                  "y": {
+                    "type": "number",
+                    "minimum": -9999,
+                    "maximum": 9999
+                  },
+                  "z": {
+                    "type": "number",
+                    "minimum": -9999,
+                    "maximum": 9999
+                  }
+                },
+                "required": [
+                  "x",
+                  "y",
+                  "z"
+                ],
+                "additionalProperties": false
+              },
+              "target": {
+                "type": "object",
+                "properties": {
+                  "x": {
+                    "type": "number",
+                    "minimum": -9999,
+                    "maximum": 9999
+                  },
+                  "y": {
+                    "type": "number",
+                    "minimum": -9999,
+                    "maximum": 9999
+                  },
+                  "z": {
+                    "type": "number",
+                    "minimum": -9999,
+                    "maximum": 9999
+                  }
+                },
+                "required": [
+                  "x",
+                  "y",
+                  "z"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "required": [
+              "position",
+              "target"
+            ],
+            "additionalProperties": false
+          },
+          "lighting": {
+            "type": "string",
+            "enum": [
+              "studio",
+              "sunset",
+              "night"
+            ]
+          },
+          "fit": {
+            "type": "boolean",
+            "description": "Set true to refit the 3D camera once to the supplied focus box or full plot and visible build (explicit pose still applies last); false or omitted skips refitting."
+          },
+          "showPreview": {
+            "type": "boolean"
+          },
+          "hidden": {
+            "type": "array",
+            "maxItems": 128,
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          },
+          "dialog": {
+            "type": "string",
+            "enum": [
+              "none",
+              "new",
+              "export",
+              "help"
+            ]
+          },
+          "opId": {
+            "$ref": "#/definitions/opId"
+          },
+          "guards": {
+            "$ref": "#/definitions/guards"
+          }
+        },
+        "required": [
+          "opId",
+          "guards"
+        ],
+        "additionalProperties": false
+      },
+      "example": {
+        "opId": "example",
+        "guards": {
+          "projectId": "example",
+          "revision": 0,
+          "contextRevision": 0
+        }
+      },
+      "result": {
+        "kind": "json",
+        "summary": "Scene state and applied view settings."
+      },
+      "inputBudget": 131072,
+      "resultBudget": 3145728,
+      "model": {
+        "general": 54,
+        "dispatch": "execute",
+        "includeProjectId": true,
+        "captureScope": true,
+        "afterFinish": true
+      },
+      "effect": "session",
+      "parallel": false
+    },
+    {
+      "id": "workflow.get",
+      "handlerKey": "workflow.get",
+      "exposure": {
+        "kind": "domain",
+        "domain": "workflow",
+        "action": "get"
+      },
+      "group": "workflow",
+      "description": "Prefer {} to resume the active saved graph and approval policy after interruption, conflict, attachment changes or when a receipt lacks detail. A complete guarded receipt can be chained directly. Use {\"runId\":\"<active ID>\"} to assert the active run identity. Read run.currentInstance, run.instances, run.connections, run.availableCommands and run.nodeContract. Use {compact:false} to read the full current node, including run.nodeContract.stalePartIds when counts.stalePartIds signals an omitted selection. Verify the current version before repair. Read the review, nodeContract.shellReview and stopReason for pending shell differences. Select a read-only view with projectionNodeId and use run.projectionContract for its current inputs. Page truncated layout collections by instance ID and strict review evidence by review.scopeId=root, with review.critic=true for isolated critic evidence. Use assessment to check saved-scene walkability. For protocolPage or run.artifactsPage, concatenate chunks in offset order, retaining cursor fields and following nextOffset until null. Choose at most one query.",
+      "argsSchema": {
+        "type": "object",
+        "properties": {
+          "runId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "projectionNodeId": {
+            "type": "string",
+            "pattern": "^(?:[a-z][a-z0-9._-]{0,63})$"
+          },
+          "protocolPage": {
+            "type": "object",
+            "properties": {
+              "runId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256
+              },
+              "runVersion": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "fingerprint": {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              "offset": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "projectionNodeId": {
+                "type": "string",
+                "pattern": "^(?:[a-z][a-z0-9._-]{0,63})$"
+              }
+            },
+            "required": [
+              "runId",
+              "runVersion",
+              "fingerprint",
+              "offset"
+            ],
+            "additionalProperties": false
+          },
+          "assessment": {
+            "type": "object",
+            "description": "Entry and target feet are project [x,y,z] integer foot cells. Give each destination a distinct ID and position.",
+            "properties": {
+              "entry": {
+                "type": "array",
+                "minItems": 3,
+                "maxItems": 3,
+                "items": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              },
+              "targets": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 32,
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "$ref": "#/definitions/opId"
+                    },
+                    "name": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 64
+                    },
+                    "feet": {
+                      "type": "array",
+                      "minItems": 3,
+                      "maxItems": 3,
+                      "items": {
+                        "type": "integer",
+                        "minimum": 0
+                      }
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "name",
+                    "feet"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            },
+            "required": [
+              "entry",
+              "targets"
+            ],
+            "additionalProperties": false
+          },
+          "layout": {
+            "type": "object",
+            "properties": {
+              "nodeId": {
+                "type": "string",
+                "pattern": "^(?:[a-z][a-z0-9._-]{0,63})$"
+              },
+              "collection": {
+                "type": "string",
+                "enum": [
+                  "guides",
+                  "storeys",
+                  "bays",
+                  "portals",
+                  "clearances",
+                  "mechanicalAxes",
+                  "permits"
+                ]
+              },
+              "offset": {
+                "type": "integer",
+                "minimum": 0
+              }
+            },
+            "required": [
+              "nodeId",
+              "collection"
+            ],
+            "additionalProperties": false,
+            "description": "Page a connected layout instance. Exterior layouts expose guides, storeys and bays. Interior layouts expose guides, portals, clearances, mechanicalAxes and permits. Follow nextOffset while runVersion matches."
+          },
+          "review": {
+            "type": "object",
+            "properties": {
+              "scopeId": {
+                "type": "string",
+                "enum": [
+                  "root"
+                ]
+              },
+              "offset": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 128
+              },
+              "limit": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 128
+              },
+              "critic": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "scopeId"
+            ],
+            "additionalProperties": false
+          },
+          "compact": {
+            "type": "boolean",
+            "description": "Return the current run version, caller commands and active node contract in a compact response."
+          }
+        },
+        "required": [],
+        "not": {
+          "required": [
+            "layout",
+            "review"
+          ]
+        },
+        "maxProperties": 1,
+        "additionalProperties": false
+      },
+      "example": {},
+      "result": {
+        "kind": "json",
+        "metadataLimit": "workflowMetadataBytes",
+        "summary": "Current instance, contract and available commands, or one requested evidence page."
+      },
+      "inputBudget": 4194304,
+      "resultBudget": 3145728,
+      "model": {
+        "workflow": 0,
+        "dispatch": "workflow"
+      },
+      "effect": "read",
+      "parallel": true
+    },
+    {
+      "id": "workflow.create",
+      "handlerKey": "workflow.create",
+      "exposure": {
+        "kind": "domain",
+        "domain": "workflow",
+        "action": "create"
+      },
+      "group": "workflow",
+      "description": "Resume any active run and preserve its graph and policy. Honor an explicit user graph and strict project policy before recommending a free route. Strict photo: ref.photo → plan.brief → palette.roles → plan.macro → build.shell → review.g2. Preserve G0/G1/G2, named operations, evidence, permissions and retry policy. Free photo match: explicitly select graph.template=photo_replica (ref.photo in style mode → build.shell ↔ review.shell). Attach a real supplied image with workflow.attach_reference, then configure the reference as its node contract directs. Fitout of an existing shell: imported_fitout (base.shell → build.interior ↔ review.interior). Complete interior and exterior from scratch, walkable delivery or a large multi-zone build: whole_build (build.whole ↔ review.finish). Choose shell_then_interior only when the user requests acceptance and locking of the shell before fitout (build.shell ↔ review.shell → build.interior ↔ review.interior). Set humanApproval:true when the user requests human approval. For an exterior-only landmark or open aesthetic commission, use a standalone direct preview and call edit_commit for the selected preview with user authorization. Direct creates no workflow and needs no workflow.get, mandatory images, repair or aesthetic script. Use scene_state guards. Omit graph to retrieve an active run or default to whole_build on empty land, imported_fitout on an existing build, and photo_replica in strict mode. A supplied graph must match the active run. Supply graph.instances and graph.edges for a custom graph. humanApproval defaults to false for new runs. Omit it or match the existing boolean when resuming. Use the compact receipt for the current contract and commands. Replay interruptions with identical arguments and opId. Plot construction uses the current project size. To use a different plot, call project.create with size and read the new guards from scene_state.",
+      "argsSchema": {
+        "type": "object",
+        "properties": {
+          "humanApproval": {
+            "type": "boolean"
+          },
+          "graph": {
+            "type": "object",
+            "properties": {
+              "template": {
+                "type": "string",
+                "enum": [
+                  "whole_build",
+                  "shell_then_interior",
+                  "imported_fitout",
+                  "photo_replica"
+                ]
+              },
+              "instances": {
+                "type": "array",
+                "maxItems": 256,
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "pattern": "^[a-z][a-z0-9._-]{0,63}$"
+                    },
+                    "typeId": {
+                      "type": "string",
+                      "enum": [
+                        "base",
+                        "reference",
+                        "brief",
+                        "palette",
+                        "layout",
+                        "build",
+                        "review"
+                      ]
+                    },
+                    "label": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 256
+                    },
+                    "config": {
+                      "type": "object",
+                      "additionalProperties": true
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "typeId",
+                    "config"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "edges": {
+                "type": "array",
+                "maxItems": 65536,
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "from": {
+                      "type": "string",
+                      "pattern": "^[a-z][a-z0-9._-]{0,63}$"
+                    },
+                    "to": {
+                      "type": "string",
+                      "pattern": "^[a-z][a-z0-9._-]{0,63}$"
+                    },
+                    "type": {
+                      "enum": [
+                        "REFERENCE_PACK",
+                        "STYLE_REFERENCE",
+                        "SEMANTIC_PLAN",
+                        "ROLE_PALETTE",
+                        "MACRO_GUIDES",
+                        "CANDIDATE_SCENE",
+                        "INSPECTION_REPORT",
+                        "SHELL_LOCK",
+                        "INTERIOR_GUIDES"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "from",
+                    "to",
+                    "type"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            },
+            "anyOf": [
+              {
+                "required": [
+                  "template"
+                ],
+                "not": {
+                  "anyOf": [
+                    {
+                      "required": [
+                        "instances"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "edges"
+                      ]
+                    }
+                  ]
+                }
+              },
+              {
+                "required": [
+                  "instances",
+                  "edges"
+                ],
+                "not": {
+                  "required": [
+                    "template"
+                  ]
+                }
+              }
+            ],
+            "additionalProperties": false
+          },
+          "opId": {
+            "$ref": "#/definitions/opId"
+          },
+          "guards": {
+            "$ref": "#/definitions/guards"
+          }
+        },
+        "required": [
+          "opId",
+          "guards"
+        ],
+        "additionalProperties": false
+      },
+      "example": {
+        "opId": "example",
+        "guards": {
+          "projectId": "example",
+          "revision": 0,
+          "contextRevision": 0
+        }
+      },
+      "result": {
+        "kind": "json",
+        "summary": "Current run, active node and project revision."
+      },
+      "inputBudget": 4194304,
+      "resultBudget": 3145728,
+      "model": {
+        "dispatch": "workflow"
+      },
+      "effect": "durable",
+      "parallel": false,
+      "retry": "Call edit_receipt with the original opId, or retry the exact same arguments with the same opId."
+    },
+    {
+      "id": "workflow.step",
+      "handlerKey": "workflow.step",
+      "exposure": {
+        "kind": "domain",
+        "domain": "workflow",
+        "action": "step"
+      },
+      "group": "workflow",
+      "description": "Execute, configure, approve, rerun or roll back a saved instance using its policy. Start with scene_state and use its guards for workflow.create. Chain each workflow.step from the last receipt: reuse root guards and run.runId, pass run.runVersion as expectedRunVersion, and choose nodeId, action and input.operation from run.availableCommands and run.nodeContract. Use workflow.get({}) for recovery, interrupted sessions, conflicts, attachment changes to the run version, or insufficient or truncated details. Chain complete receipts without get or polling. Run independent reads in parallel and serialize writes. Use a new opId for each new write, check edit_receipt for an uncertain result, and replay with identical arguments and opId. Compact is the MCP default; compact: false returns a full snapshot. Build the full task first using stable part IDs. Use run.candidateId for the current candidate. In external MCP, scene_inspect can batch at most 16 routes with floating clusters, and scene_render can produce candidate views. workflow.view shows named report evidence. Follow the node contract for the template-specific checks and image count. Report unknown floating results, exhausted searches and missing images. Read review.shellConflictDiff, nodeContract.shellReview and stopReason for shell differences. Human approval, shell decisions and waivers remain in Studio. If a defect is found and the command is allowed, do at most one targeted rerun with input.partIds. Rebuild all and only the complete jobs selected by stalePartIds, using original guides and local job IDs when a partPrefix is configured. Read workflow.get({compact:false}) if counts.stalePartIds signals the list was omitted. Review the new candidate and recheck affected routes, floating clusters and shell differences. Use the latest candidateId and allowedVerdicts, and stop and disclose any unresolved defect.",
+      "argsSchema": {
+        "type": "object",
+        "properties": {
+          "runId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "expectedRunVersion": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "opId": {
+            "$ref": "#/definitions/opId"
+          },
+          "nodeId": {
+            "type": "string",
+            "pattern": "^(?:[a-z][a-z0-9._-]{0,63})$"
+          },
+          "action": {
+            "type": "string",
+            "enum": [
+              "execute",
+              "approve",
+              "configure",
+              "rerun",
+              "rollback"
+            ]
+          },
+          "input": {
+            "type": "object",
+            "additionalProperties": true,
+            "description": "Use the current instance’s run.nodeContract for inputs and examples. Pass the operation in input.operation when the action requires it.",
+            "properties": {
+              "plan": {
+                "type": "object",
+                "properties": {
+                  "roles": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "pattern": "^@[a-z][a-z0-9_-]{0,47}$",
+                      "description": "Use a role such as @wall (lowercase letters, digits, underscores or hyphens)."
+                    }
+                  }
+                },
+                "additionalProperties": true
+              }
+            }
+          },
+          "guards": {
+            "$ref": "#/definitions/guards"
+          },
+          "compact": {
+            "type": "boolean",
+            "description": "Use false for the full snapshot. MCP returns compact receipts by default."
+          }
+        },
+        "anyOf": [
+          {
+            "not": {
+              "required": [
+                "input"
+              ],
+              "properties": {
+                "input": {
+                  "required": [
+                    "operation"
+                  ],
+                  "properties": {
+                    "operation": {
+                      "enum": [
+                        "repair"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          {
+            "required": [
+              "input"
+            ],
+            "properties": {
+              "action": {
+                "enum": [
+                  "rerun"
+                ]
+              },
+              "input": {
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "operation": {
+                        "enum": [
+                          "repair"
+                        ]
+                      },
+                      "checkId": {
+                        "$ref": "#/definitions/opId"
+                      }
+                    },
+                    "required": [
+                      "operation",
+                      "checkId"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "operation": {
+                        "enum": [
+                          "repair"
+                        ]
+                      },
+                      "rule": {
+                        "enum": [
+                          "floating_clusters",
+                          "door_clearance",
+                          "stair_headroom",
+                          "enclosure_seal",
+                          "facade_symmetry",
+                          "circulation_reachability"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "operation",
+                      "rule"
+                    ],
+                    "additionalProperties": false
+                  }
+                ]
+              }
+            }
+          }
+        ],
+        "required": [
+          "runId",
+          "expectedRunVersion",
+          "opId",
+          "nodeId",
+          "action",
+          "guards"
+        ],
+        "additionalProperties": false
+      },
+      "example": {
+        "runId": "example",
+        "expectedRunVersion": 0,
+        "opId": "example",
+        "nodeId": "build.whole",
+        "action": "execute",
+        "input": {
+          "jobs": [{
+            "partId": "house",
+            "code": "voxel.box(0,0,0,3,0,3,\"stone\")"
+          }]
+        },
+        "guards": {
+          "projectId": "example",
+          "revision": 0,
+          "contextRevision": 0
+        }
+      },
+      "result": {
+        "kind": "json",
+        "summary": "Applied node action, current state and saved run version."
+      },
+      "inputBudget": 4194304,
+      "resultBudget": 3145728,
+      "model": {
+        "workflow": 1,
+        "dispatch": "workflow-step"
+      },
+      "effect": "durable",
+      "parallel": false,
+      "timeout": "long",
+      "retry": "Call edit_receipt with the original opId, or retry the exact same arguments with the same opId."
+    },
+    {
+      "id": "workflow.view",
+      "handlerKey": "workflow.view",
+      "exposure": {
+        "kind": "domain",
+        "domain": "workflow",
+        "action": "view"
+      },
+      "group": "workflow",
+      "description": "Read named visual evidence for the current report using {runId,candidateId,viewId}. Bind candidateId to the latest receipt and viewId to the current report. Use actual matching images for visual verdicts and disclose missing evidence. For strict replication, choose stage G1 or Check-2 and kind pair or crop. Crops require checkId. Only G1 accepts camera for a preview before freeze. A packetId binds a Check-2 pair to an isolated critic packet. External MCP clients can use scene_render for free candidate views and scene_inspect for batched routes and floating clusters. Shell differences are published by workflow review and can require a Studio decision.",
+      "argsSchema": {
+        "type": "object",
+        "properties": {
+          "runId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "candidateId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "viewId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "stage": {
+            "type": "string",
+            "enum": [
+              "G1",
+              "Check-2"
+            ]
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "pair",
+              "crop"
+            ]
+          },
+          "refId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "guideId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "checkId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "packetId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "camera": {
+            "type": "object",
+            "properties": {
+              "refId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256
+              },
+              "eye": {
+                "type": "object",
+                "properties": {
+                  "x": {
+                    "type": "number",
+                    "minimum": -1000000,
+                    "maximum": 1000000
+                  },
+                  "y": {
+                    "type": "number",
+                    "minimum": -1000000,
+                    "maximum": 1000000
+                  },
+                  "z": {
+                    "type": "number",
+                    "minimum": -1000000,
+                    "maximum": 1000000
+                  }
+                },
+                "required": [
+                  "x",
+                  "y",
+                  "z"
+                ],
+                "additionalProperties": false
+              },
+              "target": {
+                "type": "object",
+                "properties": {
+                  "x": {
+                    "type": "number",
+                    "minimum": -1000000,
+                    "maximum": 1000000
+                  },
+                  "y": {
+                    "type": "number",
+                    "minimum": -1000000,
+                    "maximum": 1000000
+                  },
+                  "z": {
+                    "type": "number",
+                    "minimum": -1000000,
+                    "maximum": 1000000
+                  }
+                },
+                "required": [
+                  "x",
+                  "y",
+                  "z"
+                ],
+                "additionalProperties": false
+              },
+              "fov": {
+                "type": "number",
+                "minimum": 1,
+                "maximum": 179
+              },
+              "anchors": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "anchorId": {
+                      "$ref": "#/definitions/opId"
+                    },
+                    "reference": {
+                      "type": "object",
+                      "properties": {
+                        "x": {
+                          "type": "number",
+                          "minimum": 0,
+                          "maximum": 1
+                        },
+                        "y": {
+                          "type": "number",
+                          "minimum": 0,
+                          "maximum": 1
+                        }
+                      },
+                      "required": [
+                        "x",
+                        "y"
+                      ],
+                      "additionalProperties": false
+                    },
+                    "world": {
+                      "type": "object",
+                      "properties": {
+                        "x": {
+                          "type": "number",
+                          "minimum": -1000000,
+                          "maximum": 1000000
+                        },
+                        "y": {
+                          "type": "number",
+                          "minimum": -1000000,
+                          "maximum": 1000000
+                        },
+                        "z": {
+                          "type": "number",
+                          "minimum": -1000000,
+                          "maximum": 1000000
+                        }
+                      },
+                      "required": [
+                        "x",
+                        "y",
+                        "z"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "required": [
+                    "anchorId",
+                    "reference",
+                    "world"
+                  ],
+                  "additionalProperties": false
+                },
+                "maxItems": 32
+              },
+              "referenceBaseline": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 1
+              }
+            },
+            "required": [
+              "refId",
+              "eye",
+              "target",
+              "fov",
+              "referenceBaseline"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "runId"
+        ],
+        "additionalProperties": false,
+        "anyOf": [
+          {
+            "required": [
+              "runId",
+              "candidateId",
+              "viewId"
+            ],
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "stage"
+                  ]
+                },
+                {
+                  "required": [
+                    "kind"
+                  ]
+                },
+                {
+                  "required": [
+                    "refId"
+                  ]
+                },
+                {
+                  "required": [
+                    "guideId"
+                  ]
+                },
+                {
+                  "required": [
+                    "checkId"
+                  ]
+                },
+                {
+                  "required": [
+                    "camera"
+                  ]
+                },
+                {
+                  "required": [
+                    "packetId"
+                  ]
+                }
+              ]
+            }
+          },
+          {
+            "required": [
+              "runId",
+              "stage",
+              "kind",
+              "refId"
+            ],
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "candidateId"
+                  ]
+                },
+                {
+                  "required": [
+                    "viewId"
+                  ]
+                }
+              ]
+            },
+            "allOf": [
+              {
+                "anyOf": [
+                  {
+                    "properties": {
+                      "kind": {
+                        "enum": [
+                          "pair"
+                        ]
+                      }
+                    },
+                    "not": {
+                      "required": [
+                        "checkId"
+                      ]
+                    }
+                  },
+                  {
+                    "properties": {
+                      "kind": {
+                        "enum": [
+                          "crop"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "checkId"
+                    ]
+                  }
+                ]
+              },
+              {
+                "anyOf": [
+                  {
+                    "properties": {
+                      "stage": {
+                        "enum": [
+                          "G1"
+                        ]
+                      }
+                    }
+                  },
+                  {
+                    "not": {
+                      "required": [
+                        "camera"
+                      ]
+                    }
+                  }
+                ]
+              },
+              {
+                "anyOf": [
+                  {
+                    "not": {
+                      "required": [
+                        "packetId"
+                      ]
+                    }
+                  },
+                  {
+                    "properties": {
+                      "stage": {
+                        "enum": [
+                          "Check-2"
+                        ]
+                      },
+                      "kind": {
+                        "enum": [
+                          "pair"
+                        ]
+                      }
+                    },
+                    "not": {
+                      "required": [
+                        "guideId"
+                      ]
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "example": {
+        "runId": "example",
+        "candidateId": "candidate",
+        "viewId": "view"
+      },
+      "result": {
+        "kind": "image",
+        "mimes": [
+          "image/png"
+        ],
+        "count": 1,
+        "imageLimit": "imageBytes",
+        "metadataLimit": "workflowMetadataBytes",
+        "binding": [
+          {
+            "when": {
+              "field": "stage",
+              "present": true
+            },
+            "fields": {
+              "runId": "runId",
+              "stage": "stage",
+              "kind": "kind",
+              "refId": "refId",
+              "guideId": "guideId",
+              "checkId": "checkId",
+              "packetId": "packetId"
+            }
+          },
+          {
+            "fields": {
+              "candidateId": "candidateId",
+              "viewId": "viewId"
+            }
+          }
+        ],
+        "caption": "Candidate PNG for tool call ",
+        "summary": "PNG and metadata bound to the requested candidate, view, or evidence packet."
+      },
+      "inputBudget": 4194304,
+      "resultBudget": 4849664,
+      "model": {
+        "workflow": 2,
+        "dispatch": "workflow"
+      },
+      "effect": "read",
+      "parallel": true,
+      "timeout": "long"
+    },
+    {
+      "id": "workflow.attach_reference",
+      "handlerKey": "workflow.attach_reference",
+      "exposure": {
+        "kind": "domain",
+        "domain": "workflow",
+        "action": "attach_reference"
+      },
+      "group": "workflow",
+      "description": "Attach one available PNG, JPEG, or WebP photo to the current workflow Reference node, including in a free workflow for style. Use real image bytes encoded as base64. Returns photo metadata and new guards.",
+      "argsSchema": {
+        "type": "object",
+        "properties": {
+          "runId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "expectedRunVersion": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "opId": {
+            "$ref": "#/definitions/opId"
+          },
+          "image": {
+            "type": "object",
+            "properties": {
+              "base64": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 2796204,
+                "pattern": "^[A-Za-z0-9+/]+={0,2}$"
+              },
+              "facing": {
+                "type": "string",
+                "enum": [
+                  "front",
+                  "back",
+                  "left",
+                  "right"
+                ]
+              },
+              "sourceUrl": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 2048
+              },
+              "crop": {
+                "type": "object",
+                "properties": {
+                  "x": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 1
+                  },
+                  "y": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 1
+                  },
+                  "width": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 1
+                  },
+                  "height": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 1
+                  }
+                },
+                "required": [
+                  "x",
+                  "y",
+                  "width",
+                  "height"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "required": [
+              "base64",
+              "facing"
+            ],
+            "additionalProperties": false
+          },
+          "guards": {
+            "$ref": "#/definitions/guards"
+          }
+        },
+        "required": [
+          "runId",
+          "expectedRunVersion",
+          "opId",
+          "image",
+          "guards"
+        ],
+        "additionalProperties": false
+      },
+      "example": {
+        "runId": "example",
+        "expectedRunVersion": 0,
+        "opId": "example",
+        "image": {
+          "base64": "example",
+          "facing": "front"
+        },
+        "guards": {
+          "projectId": "example",
+          "revision": 0,
+          "contextRevision": 0
+        }
+      },
+      "result": {
+        "kind": "json",
+        "summary": "Saved attachment metadata, project revision and run version."
+      },
+      "inputBudget": 4194304,
+      "resultBudget": 3145728,
+      "model": {
+        "workflow": 3,
+        "dispatch": "workflow-attach"
+      },
+      "effect": "durable",
+      "parallel": false,
+      "timeout": "long",
+      "retry": "Call edit_receipt with the original opId, or retry the exact same arguments with the same opId."
+    },
+    {
+      "id": "domain_describe",
+      "handlerKey": "domain_describe",
+      "exposure": {
+        "kind": "core",
+        "name": "domain_describe"
+      },
+      "group": "studio",
+      "description": "List domains/actions or get schema and example. Page via nextCursor.",
+      "argsSchema": {
+        "type": "object",
+        "properties": {
+          "domain": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_]{0,47}$"
+          },
+          "action": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_]{0,47}$"
+          },
+          "cursor": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120
+          }
+        },
+        "required": [],
+        "additionalProperties": false,
+        "allOf": [
+          {
+            "anyOf": [
+              {
+                "required": [
+                  "domain"
+                ]
+              },
+              {
+                "not": {
+                  "required": [
+                    "action"
+                  ]
+                }
+              }
+            ]
+          },
+          {
+            "not": {
+              "required": [
+                "action",
+                "cursor"
+              ]
+            }
+          }
+        ]
+      },
+      "example": {},
+      "result": {
+        "kind": "json"
+      },
+      "inputBudget": 131072,
+      "resultBudget": 3145728,
+      "model": {
+        "general": 101,
+        "workflow": 101,
+        "dispatch": "execute"
+      },
+      "effect": "read",
+      "parallel": true
+    },
+    {
+      "id": "domain_call",
+      "handlerKey": "domain_call",
+      "exposure": {
+        "kind": "core",
+        "name": "domain_call"
+      },
+      "group": "studio",
+      "description": "domain_describe for args. Stable write opId. Exterior-only/open art: direct. Walkable: whole_build. Fitout: imported_fitout. Photo: photo_replica.",
+      "argsSchema": {
+        "type": "object",
+        "properties": {
+          "domain": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_]{0,47}$"
+          },
+          "action": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_]{0,47}$"
+          },
+          "args": {
+            "type": "object",
+            "additionalProperties": true
+          }
+        },
+        "required": [
+          "domain",
+          "action",
+          "args"
+        ],
+        "additionalProperties": false
+      },
+      "example": {
+        "domain": "project",
+        "action": "list",
+        "args": {}
+      },
+      "result": {
+        "kind": "json"
+      },
+      "inputBudget": 4194304,
+      "resultBudget": 3145728,
+      "model": {
+        "general": 102,
+        "workflow": 102,
+        "dispatch": "execute"
+      },
+      "effect": "session",
+      "parallel": false
+    }
+  ],
+  "core": [
+    "scene_state",
+    "scene_selection",
+    "scene_context",
+    "scene_read_blocks",
+    "scene_parts",
+    "scene_inspect",
+    "scene_render",
+    "edit_preview",
+    "edit_commit",
+    "edit_discard",
+    "edit_receipt",
+    "domain_describe",
+    "domain_call"
+  ]
+}

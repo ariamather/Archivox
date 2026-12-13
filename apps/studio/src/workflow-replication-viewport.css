@@ -1,0 +1,7 @@
+.workflow-replication-calibration { display: grid; gap: 6px; min-width: 0; }
+.workflow-calibration-scene { display: block; width: 100%; height: auto; overflow: hidden; touch-action: none; background: #34434d; cursor: crosshair; user-select: none; }
+.workflow-calibration-scene polygon { stroke: #546674; stroke-width: 1px; vector-effect: non-scaling-stroke; }
+.workflow-calibration-scene circle { vector-effect: non-scaling-stroke; stroke-width: 1.5px; }
+.workflow-model-corner { fill: #fff; stroke: #35495a; }
+.workflow-photo-corner { fill: transparent; stroke: #ffad31; pointer-events: none; }
+.workflow-photo-label { fill: white; stroke: #26323c; stroke-width: .14em; paint-order: stroke; font-weight: 700; pointer-events: none; }

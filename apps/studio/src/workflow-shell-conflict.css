@@ -1,0 +1,19 @@
+.workflow-shell-confirmation {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 9px 10px;
+  margin-block-end: 8px;
+  border: 1px solid #dfbb77;
+  border-inline-start: 3px solid #a76009;
+  border-radius: 5px;
+  color: #603b0b;
+  background: #fff6e2;
+}
+.workflow-shell-confirmation > p { margin: 0; }
+.workflow-shell-confirmation .workflow-shell-entity { color: #783d05; font-weight: 600; }
+.workflow-shell-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
+.workflow-shell-actions output { font-variant-numeric: tabular-nums; }
+.workflow-shell-section > .workflow-shell-actions { margin-block: 7px; }
+.workflow-shell-section input[type="number"] { width: 6em; }

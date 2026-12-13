@@ -1,4 +1,4 @@
-# Archivox 2.0.0
+# Archivox 2.0.1
 
 **一句话，建造你自己的奇观建筑。**
 
@@ -8,7 +8,7 @@
 
 [下载最新版本（Releases）](https://github.com/ariamather/Archivox/releases/latest) · [观看 1 分钟上手教程 · 62 秒](assets/archivox-tutorial.mp4) · [观看横屏宣传片 · 97 秒](assets/archivox-wide.mp4) · [观看竖屏宣传片 · 78 秒](assets/archivox-vertical.mp4) · [问题反馈（Issues）](https://github.com/ariamather/Archivox/issues)
 
-> *Source code coming soon.*
+> 源码依据 **Apache License 2.0** 开源发布（见 [LICENSE](LICENSE)）。
 
 ---
 
@@ -18,9 +18,9 @@
 
 | 平台 | 发行包 | 说明 |
 | --- | --- | --- |
-| **macOS（Apple Silicon）** | `Archivox_2.0.0_aarch64.dmg` | 挂载后拖入「应用程序（Applications）」。当前版本未做 Apple 公证，如首次打开提示「已损坏」或无法验证开发者，在终端执行 `xattr -cr /Applications/Archivox.app` 后即可正常启动。 |
-| **Windows（x64 安装版）** | `Archivox_2.0.0_x64-setup.exe` | 运行安装程序即可；如 SmartScreen 提示未知发布者，核对 `SHA256SUMS` 后点击「仍要运行」。 |
-| **Windows（x64 便携版）** | `Archivox_2.0.0_x64-portable.zip` | 免安装解压即用，核对 `SHA256SUMS` 后运行目录内程序即可。 |
+| **macOS（Apple Silicon）** | `Archivox_2.0.1_aarch64.dmg` | 先确认下载来源可信，并对照 `SHA256SUMS` 核验磁盘映像的 SHA-256。校验不符或系统提示「已损坏」时请停止安装。校验通过后挂载映像，将应用拖入「应用程序」。本版未经 Apple 公证，如提示无法验证开发者，请参阅 [Apple 官方安全打开指南](https://support.apple.com/en-us/102445)。 |
+| **Windows（x64 安装版）** | `Archivox_2.0.1_x64-setup.exe` | 运行安装程序即可；如 SmartScreen 提示未知发布者，核对 `SHA256SUMS` 后点击「仍要运行」。 |
+| **Windows（x64 便携版）** | `Archivox_2.0.1_x64-portable.zip` | 免安装解压即用，核对 `SHA256SUMS` 后运行目录内程序即可。 |
 | **Web 版（自托管）** | `candidate-web.zip` | 解压后静态部署或本地 HTTP 服务打开；桌面端内置本地 MCP 中继，推荐优先使用桌面客户端。 |
 
 ---
@@ -75,8 +75,39 @@
 
 ---
 
+## 从源码构建与运行
+
+需要 Node.js 24+ 和 pnpm 11+。测试和复杂度检查会调用 Git，请保留克隆生成的 `.git` 目录。
+
+```bash
+git clone https://github.com/ariamather/Archivox.git && cd Archivox
+pnpm install --frozen-lockfile
+pnpm build        # 构建 Studio 生产产物
+pnpm typecheck    # TypeScript 类型检查
+pnpm check:complexity
+pnpm test         # 运行单测与架构测试
+```
+
+运行 `pnpm dev` 可启动持续运行的 Studio 开发服务器。请在另一终端执行其他命令，或按 Ctrl+C 停止服务。
+
+CLI 渲染和浏览器测试可单独安装与 CI 一致的 Playwright 1.65.1。以下命令适用于 macOS 和 Linux，在仓库根目录运行：
+
+```bash
+browser_dir="$(mktemp -d)"
+npm install --prefix "$browser_dir" --no-save --no-package-lock playwright@1.65.1
+export PLAYWRIGHT_PATH="$browser_dir/node_modules/playwright"
+node "$PLAYWRIGHT_PATH/cli.js" install chromium
+export CHROME_PATH="$(node -p 'require(process.env.PLAYWRIGHT_PATH).chromium.executablePath()')"
+```
+
+在同一终端重新运行 `pnpm test` 即可执行渲染器测试。若 macOS 上 Chromium 退出时报错，可将 `CHROME_PATH` 改为上述安装输出中同版本 Chrome Headless Shell 目录下的 `chrome-headless-shell` 可执行文件的绝对路径。
+
+桌面端还需要 Rust 1.90+，以及 macOS 的 Xcode 命令行工具或 Windows 的 MSVC C++ 生成工具和 WebView2。构建脚本位于 `apps/desktop/build-macos.sh`（Apple Silicon macOS）与 `apps/desktop/build-windows.ps1`（Windows x64），Rust 单元测试可通过 `cargo test --locked --manifest-path apps/desktop/src-tauri/Cargo.toml` 运行。
+
+---
+
 ## 费用、许可与声明
 
 - **Archivox 工作台本身免费下载使用**；接入外部 Agent 或模型 API 产生的调用费用由用户所用模型服务商决定。
-- 软件使用条款见 [LICENSE](LICENSE)，第三方开源组件与版权声明见 [NOTICE.md](NOTICE.md)。
+- 本仓库源码采用 [Apache License 2.0](LICENSE) 许可，第三方开源组件与版权声明见 [NOTICE.md](NOTICE.md)。
 - Archivox 是独立开发的第三方工具，未经 Mojang 或 Microsoft 认可，亦无隶属关系。

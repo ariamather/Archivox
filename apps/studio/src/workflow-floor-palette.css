@@ -1,0 +1,18 @@
+.workflow-palette-strip { padding: 5px 12px; border-bottom: 1px solid var(--workflow-border); }
+.workflow-palette-strip summary { cursor: pointer; width: fit-content; }
+.workflow-palette-search { display: grid; gap: 6px; padding: 6px 0; }
+.workflow-palette-search input { width: min(380px, 100%); }
+.workflow-palette-search ul { display: flex; overflow-x: auto; gap: 6px; list-style: none; padding: 0 0 3px; }
+.workflow-palette-search li { flex: 0 0 150px; display: grid; align-content: start; gap: 3px; padding: 5px; background: #eff4f2; border-radius: 4px; }
+.workflow-palette-search button i { display: inline-block; width: 12px; height: 12px; border: 1px solid #777; margin-right: 5px; }
+.workflow-palette-search code { font-size: 11px; max-height: 3.2em; overflow: auto; user-select: all; }
+.workflow-palette-pages, .workflow-floor-dialog header { display: flex; align-items: center; gap: 8px; }
+.workflow-floor-dialog { box-sizing: border-box; width: min(760px, 94vw); padding: 14px; max-height: 92dvh; border: 1px solid #78988f; border-radius: 8px; background: #fff; color: #203c34; }
+.workflow-floor-dialog::backdrop { background: #172d3280; }
+.workflow-floor-dialog header { justify-content: space-between; }
+.workflow-floor-dialog > label { display: flex; align-items: center; gap: 8px; padding: 6px 0; }
+.workflow-floor-dialog > label input { flex: 1; }
+.workflow-floor-viewport { height: min(54vh, 480px); min-height: 160px; }
+.workflow-floor-dialog > output[data-valid="true"] { color: #14573d; }
+.workflow-floor-dialog > output[data-valid="false"] { color: #972f24; }
+.workflow-floor-dialog > output { display: block; min-height: 1.5em; margin-top: 5px; }

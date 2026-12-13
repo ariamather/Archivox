@@ -1,0 +1,41 @@
+{
+  "name": "@voxel/workflow-kernel",
+  "version": "2.0.1",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./agentMaterialsCatalog": "./src/agentMaterialsCatalog.ts",
+    "./agentProgramsModel": "./src/agentProgramsModel.ts",
+    "./agentProgramsOwnership": "./src/agentProgramsOwnership.ts",
+    "./agentProgramsV2Compiler": "./src/agentProgramsV2Compiler.ts",
+    "./agentProgramsV2Geometry": "./src/agentProgramsV2Geometry.ts",
+    "./agentProgramsV2Model": "./src/agentProgramsV2Model.ts",
+    "./agentProgramsV2Primitives": "./src/agentProgramsV2Primitives.ts",
+    "./agentProgramsV2Surfaces": "./src/agentProgramsV2Surfaces.ts",
+    "./agentProgramsV2Templates": "./src/agentProgramsV2Templates.ts",
+    "./agentProgramsV2Transform": "./src/agentProgramsV2Transform.ts",
+    "./blockCatalogData": "./src/blockCatalogData.ts",
+    "./buildCollision": "./src/buildCollision.ts",
+    "./buildInspection": "./src/buildInspection.ts",
+    "./headlessScene": "./src/headlessScene.ts",
+    "./programCapabilities": "./src/programCapabilities.ts",
+    "./programExamples": "./src/programExamples.ts",
+    "./workflowCandidateBatch": "./src/workflowCandidateBatch.ts",
+    "./workflowFloating": "./src/workflowFloating.ts",
+    "./workflowGeometry": "./src/workflowGeometry.ts",
+    "./workflowGeometryShapes": "./src/workflowGeometryShapes.ts",
+    "./workflowInspection": "./src/workflowInspection.ts",
+    "./workflowInspectionCache": "./src/workflowInspectionCache.ts",
+    "./workflowInspectionPaths": "./src/workflowInspectionPaths.ts",
+    "./workflowInspectionRules": "./src/workflowInspectionRules.ts",
+    "./workflowOwnershipRanges": "./src/workflowOwnershipRanges.ts",
+    "./workflowPalette": "./src/workflowPalette.ts",
+    "./workflowTemplateEntities": "./src/workflowTemplateEntities.ts",
+    "./workflowViewLimit": "./src/workflowViewLimit.ts",
+    "./workflowViews": "./src/workflowViews.ts"
+  },
+  "dependencies": {
+    "@jitl/quickjs-wasmfile-release-sync": "0.32.0",
+    "quickjs-emscripten-core": "0.32.0"
+  }
+}

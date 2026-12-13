@@ -1,0 +1,24 @@
+{
+  "name": "archivox",
+  "version": "2.0.1",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@11.25.0",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "voxel": "node apps/cli/voxel.mjs",
+    "relay": "node apps/relay/server.mjs",
+    "serve:web": "node apps/web/server.mjs",
+    "dev": "pnpm --filter @voxel/studio dev",
+    "build": "pnpm --filter @voxel/studio build",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@voxel/cli": "workspace:*",
+    "esbuild": "0.28.2",
+    "typescript": "5.9.3"
+  },
+  "license": "Apache-2.0"
+}

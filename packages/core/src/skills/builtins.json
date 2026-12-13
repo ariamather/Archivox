@@ -1,0 +1,16 @@
+[
+  {
+    "skillId": "builtin:plan-primitives-guide",
+    "name": "规划导引与交通布局指南",
+    "description": "为体量、跨层交通和有意开口提供可直接交给施工节点的规划导引。",
+    "content": "# 规划导引与交通布局\n\n按节点要求和用户意图编写施工导引。先确定每个导引负责的范围、坐标原点、相邻关系与需要保留的部分。用 `guide.boxes` 的并集覆盖预期施工范围，检查导引交接是否连续，以及实际施工是否有足够空间。当设计需要表达随高度变化的截面时，可用 `WorkflowGuide.loftProfile`，按实际轮廓安排控制截面。\n\n对有通行要求的交付，标明可达入口、各层目标、路径、落点和净空。用 `walkable delivery` 记录需要核对的入口与目标。规划穿越楼板或锁定壳的通道时，按现有权限声明 `aperture`，核对许可洞所在的宿主、边界和通行范围。保留用户选定的外壳，遵守已批准的改动范围。\n\n提交前核对边界、标高、相邻导引和需要保留的开口。确保入口、落点与许可洞落在预期导引中。把可复用的导引交给施工节点，写清需要保留的轮廓与通行边界，沿用用户指定的构图与风格。",
+    "defaultNodeTypes": ["layout"]
+  },
+  {
+    "skillId": "builtin:build-primitives-guide",
+    "name": "建筑原语组合与细化指南",
+    "description": "按需查施工原语，核对范围、通行、所有权和定向返工。",
+    "content": "# 建筑原语组合与细化\n\n按用户任务和当前施工节点完成全部范围。自由预览与工作流施工共用 scoped_v2 原语。需要示例时，用 `program.example({ id })` 查看可运行程序。独立预览可参考 `standalone_plot`。按需用 `program.capabilities({ topic })` 查签名，`core` 查局部坐标与变换，`circulation` 查通行，`shells` 查壳体，`curves` 查曲线，`surface` 查表面。依据任务和许可选择原语。\n\n按需查用法。局部复用可查 `voxel.transformed(origin, options, callback)` 的 `yaw` 和 `mirrorX`。过滤替换可查 `voxel.replaceWhere(target, rules, options)` 的 `clusterSize` 和 `seed`。若需要按壳面选材或块形收边，查 `voxel.fieldShell(source, options)` 的 `faces.soffit` 和 `finish: { mode: \"forms\" }`，以及 `@role.stairs`、`@role.slab`、`autoConnect` 的适用条件。按导引采样时可查 `voxel.guide(id).pointAt(y, angleDeg)`。需要坡道或许可洞时，查 `voxel.stairRun(path, options)` 的 `mode: \"slab_ramp\"` 和 `carve: { apertureId }`。\n\n核对写入范围、导引原点、边界、可写材料和锁定壳。使用规划中已连到此节点的导引和材料。按约定把局部坐标映射到施工范围。需要经过入口、楼梯或层间落点时，检查脚下支撑、头顶净空和连续通行。保留已有支撑和受保护单元，开洞按已批准的范围与许可办理。遇到坐标报错时，根据位置核对实际范围、障碍和许可，再改相应作业。\n\n按可独立重做的功能拆分作业，使用稳定的 `jobs[].partId` 和对应导引。尽量避免作业坐标重叠。有意重叠时查当前作用域与优先级规则。按回执与当前节点契约恢复。获准定向返工时，读取完整的 `stalePartIds`，在原导引上重交全部且仅这些部件的完整作业。节点设有前缀时，用带前缀的全局 ID 选择，用局部 ID 提交。返工后审查新的候选并如实报告剩余问题。",
+    "defaultNodeTypes": ["build"]
+  }
+]

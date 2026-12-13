@@ -1,0 +1,14 @@
+{
+  "name": "@voxel/world-save",
+  "version": "2.0.1",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./node": "./src/node.ts"
+  },
+  "dependencies": {
+    "fflate": "0.8.2",
+    "nbtify": "2.2.0"
+  }
+}
