@@ -107,7 +107,7 @@ test("App candidate and circuit overlays survive interrupted renders and refresh
     const controller = new AbortController();
     const relay = { id: "viewport-reader", binding: { session, projectId: "candidate-pages" }, controller };
     const send = relayDispatch({ mounted: () => true, providerOwner: "board", providerSignal: () => undefined,
-      readRelay: () => relay, readLatest: () => probe.committed.workspace }, {}, relay.id);
+      readRelay: () => relay, readLatest: () => probe.committed.workspace }, {}, relay);
     probe.play = async kind => {
       const { guards } = await send("scene_state", {}, controller.signal);
       return send("domain_call", { domain: "navigation", action: "play_tour",

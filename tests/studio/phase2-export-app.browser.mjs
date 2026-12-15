@@ -4,7 +4,7 @@ import { projectRowsFromSnapshot, projectSnapshot } from "../../apps/studio/src/
 import { SceneHistory } from "../../packages/core/src/index.ts";
 import { decodeProjectFile } from "../../packages/project-file/src/index.ts";
 import { projectHistoryBudgetDescription } from "../../packages/project-file/src/historyExport.ts";
-import { authorizeWorkspace, button, expect, saved, withStudioBrowser } from "../agent/browser-harness.mjs";
+import { localWorkspace, button, expect, saved, withStudioBrowser } from "../agent/browser-harness.mjs";
 
 const dialogTitle = "完整历史超过工程包容量";
 const cancelLabel = "取消并继续编辑";
@@ -213,7 +213,7 @@ await withStudioBrowser(async (browser, base) => {
     assert.deepEqual(await readHead(page, full.head.id), full.head);
     console.log("PASS the same file can be chosen twice with the same mounted input and focus returns after cancel");
 
-    const api = await authorizeWorkspace(page, base, full.head.summary.title);
+    const api = await localWorkspace(page, base, full.head.summary.title);
     const guarded = async (domain, action, args) => {
       const { guards } = await api.read("scene_context");
       return api.read("domain_call", { domain, action, args: { ...args, guards, opId: crypto.randomUUID() } });

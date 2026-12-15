@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 import { readStudioBuild } from "../../apps/web/server.mjs";
 import { decodeProjectFile } from "../../packages/project-file/src/index.ts";
 import { authorizeInBrowser, jsonPost } from "./mcp-browser.cjs";
-import { closeTestRelay, startTestRelay } from "../support/test-host.mjs";
+import { closeTestRelay, startTestWebRelay } from "../support/test-host.mjs";
 
 const require = createRequire(import.meta.url);
 const playwrightPath = process.env.PLAYWRIGHT_PATH ?? "playwright";
@@ -17,15 +17,8 @@ const { chromium } = require(playwrightPath);
 const { expect } = require(playwrightPath + "/test");
 export { expect };
 
-const oauthGrantLabel = "改用 OAuth 配对码";
-export const button = (page, name) => page.getByRole("button", {
-  // Existing fixtures use the original label to select OAuth.
-  name: name === "生成配对码" ? oauthGrantLabel : name,
-  exact: true,
-});
-export const saved = (page) => expect(page.locator(".save-status")).toHaveText("已存于本机");
-export const directGrantButton = page => button(page, "授权 4 小时并复制");
-export const oauthGrantButton = page => button(page, oauthGrantLabel);
+export const button = (page, name) => page.getByRole("button", { name, exact: true });
+export const saved = page => expect(page.locator(".save-status")).toHaveText("已存于本机");
 
 export async function exportSnapshot(page) {
   await saved(page);
@@ -36,7 +29,7 @@ export async function exportSnapshot(page) {
 }
 
 export async function authorizeWorkspace(page, base, title, options) {
-  await oauthGrantButton(page).click();
+  await button(page, "生成配对码").click();
   const pairing = page.getByLabel("配对码", { exact: true });
   await expect(pairing).toHaveText(/^[0-9A-F]{5}-[0-9A-F]{5}$/);
   const token = await authorizeInBrowser(page.context(), await pairing.textContent(), title, base, options);
@@ -57,50 +50,28 @@ export async function captureTestClipboard(page, { deny = false } = {}) {
   }, deny);
 }
 
-export async function requestDirectGrant(page, base, activate = () => directGrantButton(page).click()) {
-  const before = Date.now();
-  const [response] = await Promise.all([
-    page.waitForResponse(response => response.url() === base + "/studio/connect" && response.status() === 201),
-    activate(),
-  ]);
-  const grant = await response.json();
-  assert.equal(response.request().postDataJSON().authMode, "direct");
-  assert.equal(grant.authMode, "direct");
-  assert.ok(typeof grant.accessToken === "string" && grant.accessToken.length > 0, "Relay should issue a synthetic bearer");
-  assert.equal("code" in grant, false);
-  assert.equal(grant.expiresAt - grant.claimBy, (4 * 60 - 5) * 60_000);
-  assert.ok(grant.expiresAt >= before + 4 * 60 * 60_000);
-  assert.ok(grant.expiresAt <= Date.now() + 4 * 60 * 60_000);
-  return { ...grant, lease: response.request().postDataJSON().lease };
-}
-
-export async function copiedDirectToken(page, base, { accessToken, lease }) {
-  const read = () => page.evaluate(() => window.testClipboard.text);
-  await expect.poll(async () => (await read()).includes(accessToken), { message: "Clipboard should receive the direct bearer" }).toBe(true);
-  const prompt = await read();
-  for (const required of [base + "/mcp", "Authorization", "Bearer", "scene_state"]) {
-    assert.ok(prompt.includes(required), `Direct instructions should include ${required}`);
-  }
-  assert.equal(prompt.includes(lease), false, "Direct instructions must keep the window lease private");
-  assert.equal(prompt.includes("/studio/"), false);
-  await page.evaluate(() => { window.testClipboard.text = ""; });
-  const offset = prompt.indexOf(accessToken);
-  return prompt.slice(offset, offset + accessToken.length);
-}
-
-export async function authorizeDirectWorkspace(page, base) {
-  await captureTestClipboard(page);
-  const grant = await requestDirectGrant(page, base);
-  return workspaceClient(base, await copiedDirectToken(page, base, grant));
+export async function localWorkspace(page, base, title) {
+  await saved(page);
+  const heading = page.locator(".project-title");
+  title ??= await heading.innerText();
+  await expect(heading).toHaveText(title);
+  const projectId = await page.evaluate(() => localStorage.getItem("voxel:last-project"));
+  assert.ok(projectId, "Studio should have published its current project ID");
+  await expect(page.getByText("本机 MCP 已就绪", { exact: true })).toBeAttached({ timeout: 20_000 });
+  const client = await workspaceClient(base);
+  const scene = await client.read("scene_state");
+  assert.equal(scene.projectId, projectId);
+  assert.equal(scene.name, title);
+  return client;
 }
 
 export async function workspaceClient(base, token) {
   async function rpc(method, params) {
     const response = await jsonPost("/mcp", { jsonrpc: "2.0", id: randomUUID(), method, params },
-      { Authorization: "Bearer " + token, "MCP-Protocol-Version": "2025-11-25" }, base);
+      { "MCP-Protocol-Version": "2025-11-25", ...(token && { Authorization: "Bearer " + token }) }, base);
     assert.equal(response.status, 200);
     const body = await response.text();
-    assert.equal(body.includes(token), false, "Tool responses must never echo credentials");
+    if (token) assert.equal(body.includes(token), false, "Tool responses must never echo credentials");
     const envelope = JSON.parse(body);
     assert.ok(envelope.result, JSON.stringify(envelope.error));
     return envelope.result;
@@ -143,7 +114,73 @@ export async function composePlannedWhole(board) {
   }
 }
 
-export async function withStudioBrowser(test, { mode } = {}) {
+function loopbackOrigin(url) {
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol === "http:" && (parsed.hostname === "127.0.0.1" || parsed.hostname === "localhost") && parsed.port) {
+      return parsed.origin;
+    }
+  } catch { /* Ignore non-HTTP pages such as about:blank. */ }
+}
+
+async function releaseLocalPage(page) {
+  if (page.isClosed()) return;
+  const origin = loopbackOrigin(page.url());
+  if (!origin) return;
+  await page.goto("about:blank", { waitUntil: "commit", timeout: 2_000 }).catch(() => {});
+  const deadline = Date.now() + 1_500;
+  while (Date.now() < deadline) {
+    try {
+      const response = await jsonPost("/mcp", { jsonrpc: "2.0", id: "release-check", method: "tools/call", params: { name: "scene_state", arguments: {} } },
+        { "MCP-Protocol-Version": "2025-11-25" }, origin);
+      const body = await response.json().catch(() => null);
+      if (body?.result?.structuredContent?.error?.code === "studio_unavailable") return;
+    } catch { return; }
+    await new Promise(resolve => setTimeout(resolve, 50));
+  }
+}
+
+function wrapLocalContext(context) {
+  const wrapPage = page => {
+    const close = page.close.bind(page);
+    page.close = async (...args) => {
+      await releaseLocalPage(page);
+      return close(...args);
+    };
+    return page;
+  };
+  const newPage = context.newPage.bind(context);
+  context.newPage = async (...args) => wrapPage(await newPage(...args));
+  const close = context.close.bind(context);
+  context.close = async (...args) => {
+    for (const page of context.pages()) await releaseLocalPage(page);
+    return close(...args);
+  };
+  return context;
+}
+
+function wrapLocalBrowser(browser) {
+  const newContext = browser.newContext.bind(browser);
+  const newPage = browser.newPage.bind(browser);
+  return new Proxy(browser, {
+    get(target, prop, receiver) {
+      if (prop === "newContext") return async (...args) => wrapLocalContext(await newContext(...args));
+      if (prop === "newPage") return async (...args) => {
+        const page = await newPage(...args);
+        const close = page.close.bind(page);
+        page.close = async (...closeArgs) => {
+          await releaseLocalPage(page);
+          return close(...closeArgs);
+        };
+        return page;
+      };
+      const value = Reflect.get(target, prop, receiver);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+}
+
+export async function withStudioBrowser(test, { mode, hostedOAuth = false } = {}) {
   const scratch = await mkdtemp(join(tmpdir(), "voxel-browser-acceptance-"));
   let browser;
   let relay;
@@ -157,9 +194,9 @@ export async function withStudioBrowser(test, { mode } = {}) {
       execFileSync(process.execPath, viteArgs, { cwd: studio, stdio: "inherit" });
     }
     const serveUi = await readStudioBuild(build);
-    relay = await startTestRelay({ serveUi });
+    relay = await startTestWebRelay({ serveUi, hostedOAuth });
     browser = await chromium.launch({ executablePath: process.env.CHROME_PATH, args: ["--enable-unsafe-swiftshader"] });
-    await test(browser, relay.base, build);
+    await test(hostedOAuth ? browser : wrapLocalBrowser(browser), relay.base, build);
   } finally {
     try {
       await browser?.close();

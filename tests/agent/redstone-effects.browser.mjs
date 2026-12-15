@@ -2,7 +2,7 @@ import { writeVerifyMarker } from "../verify-marker.mjs";
 import assert from "node:assert/strict";
 import { SceneHistory } from "../../packages/core/src/index.ts";
 import { encodeProjectFile } from "../../packages/project-file/src/index.ts";
-import { authorizeWorkspace, button, expect, exportSnapshot, saved, withStudioBrowser } from "./browser-harness.mjs";
+import { localWorkspace, button, expect, exportSnapshot, saved, withStudioBrowser } from "./browser-harness.mjs";
 
 const title = "红石专项验收";
 const p = (x,y,z) => ({x,y,z});
@@ -42,7 +42,7 @@ await withStudioBrowser(async (browser, base) => {
       mimeType:"application/octet-stream", buffer:Buffer.from(fixture)});
     await button(page,"作为独立副本打开").click();
     await expect(page.getByRole("heading",{name:title,exact:true})).toBeVisible();
-    const api = await authorizeWorkspace(page,base,title);
+    const api = await localWorkspace(page,base,title);
     const projectBefore = await api.read("scene_state");
     const scopeBefore = await api.read("scene_context");
     const run = (action, args = {}) => api.read("domain_call", { domain: "navigation", action: "redstone", args: {
@@ -102,7 +102,7 @@ await withStudioBrowser(async (browser, base) => {
     const reset = await run("reset",{cells:[charge,chain,rubble,sensor]});
     assert.equal(reset.status.damaged,false);
     assert.deepEqual(reset.cells.map(({state})=>state),["tnt","tnt","cobblestone","sculk_sensor[power=0,sculk_sensor_phase=inactive]"]);
-    console.log("Chrome OAuth MCP: measured sculk phases, TNT fuse and chain, scheduled note pitches, and no change to saved voxels, revision or access scope.");
+    console.log("Chrome local MCP: measured sculk phases, TNT fuse and chain, scheduled note pitches, and no change to saved voxels, revision or access scope.");
   } finally { await context.close(); }
 });
 

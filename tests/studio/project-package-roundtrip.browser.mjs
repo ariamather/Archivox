@@ -11,7 +11,7 @@ import { createTemplateGraph } from "../../packages/core/src/workflowTemplates.t
 import { decodeProjectFile, encodeProjectFile } from "../../packages/project-file/src/index.ts";
 import { decodeBlueprint } from "../../packages/schematic/src/exchange.ts";
 import { projectSnapshot } from "../../apps/studio/src/projectPersistenceProtocol.ts";
-import { authorizeWorkspace, button, expect, saved, withStudioBrowser } from "../agent/browser-harness.mjs";
+import { localWorkspace, button, expect, saved, withStudioBrowser } from "../agent/browser-harness.mjs";
 import { writeVerifyMarker } from "../verify-marker.mjs";
 import { archiveEvidence, digest, jsonBytes, replay, roundtripOutput, sceneAtCursor, sha,
   timelineEvidence } from "./project-package-evidence.mjs";
@@ -38,7 +38,7 @@ async function project(browser, base, title, strict = false) {
     await button(page, "创建工程").click();
   }
   await saved(page);
-  const client = await authorizeWorkspace(page, base, title);
+  const client = await localWorkspace(page, base, title);
   return { page, context, client };
 }
 async function guards(client) {
@@ -128,7 +128,7 @@ async function workflowRoundtrip(browser, base) {
   const initial = await create(client, plannedWholeGraph(), false, { humanApproval: true });
   await page.reload();
   await saved(page);
-  const resumed = await authorizeWorkspace(page, base, title);
+  const resumed = await localWorkspace(page, base, title);
   const { run } = await resumed.read("domain_call", { domain: "workflow", action: "get", args: {  } });
   assert.equal(run.runId, initial.run.runId);
   assert.equal(run.currentInstance, "plan.plot");

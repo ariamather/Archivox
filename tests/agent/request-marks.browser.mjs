@@ -4,7 +4,7 @@ import { once } from "node:events";
 import { createServer } from "node:http";
 import { SceneHistory } from "../../packages/core/src/index.ts";
 import { encodeProjectFile } from "../../packages/project-file/src/index.ts";
-import { authorizeWorkspace, button, expect, exportSnapshot, saved, withStudioBrowser } from "./browser-harness.mjs";
+import { localWorkspace, button, expect, exportSnapshot, saved, withStudioBrowser } from "./browser-harness.mjs";
 
 const title = "双楼同名窗 · 协作请求验收";
 const blank = "空白隔离工程";
@@ -181,7 +181,7 @@ async function verifyMarks(mcp, requests) {
 async function testMcp(page, base, sample) {
   const baseline = await exportSnapshot(page);
   assert.deepEqual(baseline, sample.snapshot);
-  const mcp = await authorizeWorkspace(page, base, title);
+  const mcp = await localWorkspace(page, base, title);
   const names = (await mcp.rpc("tools/list")).tools.map(tool => tool.name);
   assert(tools.every(name => names.includes(name)));
   assert((await mcp.read("domain_describe", { domain: "inbox" })).items.some(item => item.action === "marks"));
@@ -207,7 +207,7 @@ async function testMcp(page, base, sample) {
   await expect(page.getByRole("heading", { name: title, exact: true })).toBeVisible();
   await expect(page.getByText(r1Text, { exact: true })).toBeVisible();
   await expect(page.getByText(r2Text, { exact: true })).toBeVisible();
-  const fresh = await authorizeWorkspace(page, base, title);
+  const fresh = await localWorkspace(page, base, title);
   const restored = await fresh.read("scene_context");
   assert.equal(restored.restricted, false, "reloading does not grant a previous window's locked write scope");
   assert.deepEqual(requestsByText(restored).map(row => row.id), requests.map(row => row.id));
@@ -218,11 +218,23 @@ async function testMcp(page, base, sample) {
   await button(page, "工程库").click();
   await button(page, "新建工程").click();
   await page.getByLabel("名称").fill(blank);
-  await button(page, "创建工程").click();
-  await expect(page.getByRole("heading", { name: blank, exact: true })).toBeVisible();
-  const past = await fresh.read("domain_call", { domain: "inbox", action: "marks", args: { requestId: requests[0].id } }, true);
-  assert.equal(past.error.code, "window_closed");
-  const other = await authorizeWorkspace(page, base, blank);
+  const release = Promise.withResolvers();
+  await page.route(base + "/studio/connect", async route => {
+    await release.promise;
+    await route.continue();
+  }, { times: 1 });
+  try {
+    await Promise.all([
+      page.waitForResponse(response => response.url() === base + "/studio/close" && response.status() === 204),
+      button(page, "创建工程").click(),
+    ]);
+    await expect(page.getByRole("heading", { name: blank, exact: true })).toBeVisible();
+    const past = await fresh.read("domain_call", { domain: "inbox", action: "marks", args: { requestId: requests[0].id } }, true);
+    assert.equal(past.error.code, "studio_unavailable");
+  } finally {
+    release.resolve();
+  }
+  const other = await localWorkspace(page, base, blank);
   const missing = await other.read("domain_call", { domain: "inbox", action: "marks", args: { requestId: requests[0].id } }, true);
   assert.equal(missing.error.code, "request_not_found");
   const otherContext = await other.read("scene_context");
@@ -230,7 +242,7 @@ async function testMcp(page, base, sample) {
   assert.equal(otherContext.restricted, false);
   assert.deepEqual((await other.read("scene_parts")).components, []);
   assert.deepEqual(SceneHistory.fromSnapshot(await exportSnapshot(page)).blocks(), []);
-  console.log("Chrome + OAuth MCP: R1/R2 exact pages, same-name stable IDs and paths, refresh, cross-project rejection, and unchanged project.");
+  console.log("Chrome + local MCP: R1/R2 exact pages, stable IDs and paths, refresh, and cross-project rejection.");
 }
 
 function modelTask(messages) {

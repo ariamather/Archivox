@@ -177,7 +177,7 @@ await withStudioBrowser(async (browser, base) => {
   assert.ok(image(first).length > 1024);
   await expect(firstPlan.getByRole("region", { name: "三维建筑画布" })).toHaveCount(0);
   console.log("Chrome MCP current viewport export passed: dirty 3D and detached Canvas plan during held animation, saved plan edit, save cancellation and byte identity, restored and initialized camera.");
-});
+}, { hostedOAuth: true });
 
 function installCaptureProbe(now) {
   const probe = window.captureProbe = {
@@ -253,12 +253,16 @@ function installCaptureProbe(now) {
   };
 }
 
-function observedRender(page, base, matches) {
+function observedRenderDelivery(page, base, matches) {
   return page.waitForResponse(async response => {
     if (response.url() !== base + "/studio/poll" || response.status() !== 200) return false;
     const { call } = await response.json();
     return call?.name === "scene_render" && matches(call.args);
-  }).then(async response => (await response.json()).call.id);
+  }).then(response => response.json());
+}
+
+function observedRender(page, base, matches) {
+  return observedRenderDelivery(page, base, matches).then(({ call }) => call.id);
 }
 
 function probeReady(page, key) {
@@ -468,9 +472,11 @@ async function exerciseRenderLifetime(page, base, api, revision) {
 async function delayedRenewal(page, base, read, scene, nextEncoder, releaseEncoder, posts) {
   const started = Date.now();
   await nextEncoder("hold");
-  const originalId = observedRender(page, base, args => args.source === "scene");
+  const firstDelivery = observedRenderDelivery(page, base, args => args.source === "scene");
   const original = scene();
   await probeReady(page, "releaseEncoder");
+  const { call, startBy, finishBy } = await firstDelivery;
+  const redelivery = observedRenderDelivery(page, base, args => args.source === "scene");
   await page.evaluate(previousLease => {
     const fetch = window.fetch;
     window.fetch = async (...args) => {
@@ -491,16 +497,22 @@ async function delayedRenewal(page, base, read, scene, nextEncoder, releaseEncod
   void wakePolls.catch(() => {});
   await probeReady(page, "releasePoll");
   assert.equal(await page.evaluate(() => window.captureProbe.heldRenewal), started + 65_000);
-  mock.timers.tick(6_000);
+  const repeated = await redelivery;
+  assert.equal(repeated.call.id, call.id);
+  assert.deepEqual([repeated.startBy, repeated.finishBy], [startBy, finishBy]);
+  // Deliver the renewal before the old lease expires and keep encoding past the original start deadline.
+  mock.timers.tick(4_000);
   await page.evaluate(now => {
     window.captureProbe.now = now;
     window.captureProbe.releasePoll();
   }, Date.now());
   await wakePolls;
-  assert.equal(await page.evaluate(() => window.captureProbe.heldCanvas.width), 0);
+  mock.timers.tick(2_000);
+  assert.ok(Date.now() > startBy);
+  await page.evaluate(now => window.captureProbe.advance(now), Date.now());
+  assert.equal(await page.evaluate(() => window.captureProbe.heldCanvas.width), 640);
   await releaseEncoder();
-  const id = await originalId;
-  await expect.poll(() => posts.has(id)).toBe(true);
+  await expect.poll(() => posts.has(call.id)).toBe(true);
   const result = await original;
   assert.equal(result.structuredContent.width, 640);
   assert.equal(result.structuredContent.height, 480);
@@ -525,6 +537,6 @@ await withStudioBrowser(async (browser, base) => {
     mock.timers.reset();
   }
   console.log("Chrome MCP capture lifetime passed: FIFO cancellation, delayed heartbeat redelivery, released context before save, immutable deadlines, exactly-once replay, PNG preflight for both sources, JPEG fallback and encoder recovery.");
-});
+}, { hostedOAuth: true });
 
 await writeVerifyMarker(import.meta.url);

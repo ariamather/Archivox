@@ -1,7 +1,7 @@
 const assert = require("node:assert/strict");
 const { execFileSync } = require("node:child_process");
 const { createHash, randomBytes, randomUUID } = require("node:crypto");
-const { once } = require("node:events");
+const { EventEmitter, once } = require("node:events");
 const { mkdtemp, rm } = require("node:fs/promises");
 const { createServer } = require("node:http");
 const { tmpdir } = require("node:os");
@@ -18,8 +18,8 @@ const mcpPath = "/mcp";
 const button = (page, name) => page.getByRole("button", { name, exact: true });
 const isPoll = url => url === relay + "/studio/poll";
 const isClose = url => url === relay + "/studio/close";
-const connected = page => page.getByText("已连接此工程", { exact: true });
-const reconnecting = page => page.getByText("正在重新连接工作台中继…", { exact: true });
+const connected = page => page.getByRole("status").filter({ hasText: /^已连接此工程。授权到期/ });
+const reconnecting = page => page.getByRole("status").filter({ hasText: /^正在恢复连接。当前期限/ });
 
 async function jsonPost(path, body, headers = {}, base = relay) {
   return fetch(base + path, {
@@ -42,43 +42,65 @@ async function callRelay(token, name, args = {}, expectedError = false) {
   return rpc.result.structuredContent;
 }
 
-async function authorizeInBrowser(context, pairing, projectTitle = "云杉小屋 · 屋顶换材验收", base = relay, options = {}) {
+const fixtureTitle = "云杉小屋 · 屋顶换材验收";
+
+async function browserAuthorization(base, redirect) {
+  const registration = await jsonPost("/register", { client_name: "Archivox acceptance", redirect_uris: [redirect] }, {}, base);
+  assert.equal(registration.status, 201);
+  const { client_id } = await registration.json();
+  const code_verifier = randomBytes(32).toString("base64url");
+  const code_challenge = createHash("sha256").update(code_verifier).digest("base64url");
+  const state = randomUUID();
+  const params = new URLSearchParams({ client_id, redirect_uri: redirect, response_type: "code", code_challenge,
+    code_challenge_method: "S256", state, resource: base + mcpPath });
+  return { params, client_id, code_verifier, redirect, state };
+}
+
+async function previewInBrowser(page, base, { params }, pairing, projectTitle) {
+  await page.goto(`${base}/authorize?${params}`);
+  await page.getByLabel("配对码").fill(pairing);
+  await button(page, "查看工程").click();
+  await expect(page.getByText(projectTitle, { exact: true })).toBeVisible();
+  await expect(page.getByText(/建筑工作流.*候选/)).toContainText("人工");
+}
+
+function assertBrowserCallback(callback, flow, base) {
+  assert.ok(callback.origin + callback.pathname === flow.redirect, "browser reached the registered callback");
+  assert.ok(callback.searchParams.get("state") === flow.state, "callback state matches");
+  assert.equal(callback.searchParams.get("iss"), base);
+}
+
+async function redeemBrowserCode(base, { client_id, code_verifier, redirect }, callback, options = {}) {
+  const code = callback.searchParams.get("code");
+  assert.ok(code, "browser approval returns an authorization code");
+  const response = await fetch(base + "/token", {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" }, redirect: "manual",
+    body: new URLSearchParams({ client_id, redirect_uri: redirect, code,
+      grant_type: "authorization_code", code_verifier, resource: base + mcpPath }),
+  });
+  assert.equal(response.status, 200);
+  const grant = await response.json();
+  if (options.expectedGrantSeconds !== undefined) assert.equal(grant.expires_in, options.expectedGrantSeconds);
+  return grant.access_token;
+}
+
+async function authorizeInBrowser(context, pairing, projectTitle = fixtureTitle, base = relay, options = {}) {
   const callbackServer = createServer((_request, response) => response.end("Connected"));
   callbackServer.listen(0, "127.0.0.1");
   await once(callbackServer, "listening");
   let page;
   try {
     const redirect = `http://127.0.0.1:${callbackServer.address().port}/callback`;
-    const registration = await jsonPost("/register", { client_name: "Archivox acceptance", redirect_uris: [redirect] }, {}, base);
-    assert.equal(registration.status, 201);
-    const { client_id } = await registration.json();
-    const code_verifier = randomBytes(32).toString("base64url");
-    const code_challenge = createHash("sha256").update(code_verifier).digest("base64url");
-    const state = randomUUID();
-    const params = new URLSearchParams({ client_id, redirect_uri: redirect, response_type: "code", code_challenge,
-      code_challenge_method: "S256", state, resource: base + mcpPath });
+    const flow = await browserAuthorization(base, redirect);
     page = await context.newPage();
-    await page.goto(`${base}/authorize?${params}`);
-    await page.getByLabel("配对码").fill(pairing);
-    await button(page, "查看工程").click();
-    await expect(page.getByText(projectTitle, { exact: true })).toBeVisible();
-    await expect(page.getByText(/建筑工作流.*候选/)).toContainText("人工");
+    await previewInBrowser(page, base, flow, pairing, projectTitle);
     const [callback] = await Promise.all([
       page.waitForURL(`${redirect}?**`).then(() => new URL(page.url())),
       button(page, "授权并返回客户端").click(),
     ]);
-    assert.equal(callback.searchParams.get("state"), state);
-    assert.equal(callback.searchParams.get("iss"), base);
-    const response = await fetch(base + "/token", {
-      method: "POST",
-      headers: { "Content-Type": "application/x-www-form-urlencoded" },
-      body: new URLSearchParams({ client_id, redirect_uri: redirect, code: callback.searchParams.get("code"),
-        grant_type: "authorization_code", code_verifier, resource: base + mcpPath }),
-    });
-    assert.equal(response.status, 200);
-    const grant = await response.json();
-    if (options.expectedGrantSeconds !== undefined) assert.equal(grant.expires_in, options.expectedGrantSeconds);
-    return grant.access_token;
+    assertBrowserCallback(callback, flow, base);
+    return await redeemBrowserCode(base, flow, callback, options);
   } finally {
     callbackServer.close();
     await page?.close();
@@ -96,20 +118,118 @@ async function openFixture(studio, fixture) {
 async function beginPairing(studio) {
   const [registration] = await Promise.all([
     studio.waitForResponse(response => response.url() === relay + "/studio/connect" && response.status() === 201),
-    button(studio, "改用 OAuth 配对码").click(),
+    button(studio, "生成配对码").click(),
   ]);
   const pairing = studio.getByLabel("配对码", { exact: true });
   const data = await registration.json();
+  assert.equal(data.mode, "oauth");
+  assert.equal(registration.request().postDataJSON().protocol, 2);
   assert.match(data.code, /^[0-9A-F]{5}-[0-9A-F]{5}$/);
   await expect.poll(async () => (await pairing.textContent()) === data.code).toBe(true);
   return { ...data, lease: registration.request().postDataJSON().lease };
 }
 
+function loopbackReceiver(events) {
+  return createServer((request, response) => {
+    const url = new URL(request.url, `http://${request.headers.host}`);
+    if (request.method === "GET" && url.pathname === "/callback") {
+      response.end("Callback received");
+      events.emit("callback", url);
+    } else {
+      response.writeHead(404).end();
+    }
+  });
+}
+
+async function submitBrowserConsent(page, base, flow, events, label) {
+  const timeout = 10_000;
+  const [response, [callback]] = await Promise.all([
+    page.waitForResponse(reply => reply.url() === base + "/authorize" && reply.request().method() === "POST", { timeout }),
+    once(events, "callback", { signal: AbortSignal.timeout(timeout) }),
+    page.waitForURL(url => url.origin + url.pathname === flow.redirect, { timeout }),
+    button(page, label).click({ timeout }),
+  ]);
+  assert.equal(response.status(), 303);
+  assert.equal(response.headers()["referrer-policy"], "no-referrer");
+  assert.equal(response.headers()["cache-control"], "no-store");
+  const location = response.headers().location;
+  assert.ok(location === callback.href && page.url() === callback.href, "the 303 target reached the local listener in Chrome");
+  assertBrowserCallback(callback, flow, base);
+  return callback;
+}
+
+async function verifyBrowserConsent(context, fixture, { base, server }, redirect, events) {
+  const violations = [];
+  await context.exposeBinding("recordConsentCspViolation", (_source, directive) => { violations.push(directive); });
+  await context.addInitScript(() => {
+    if (location.pathname !== "/authorize") return;
+    document.addEventListener("securitypolicyviolation", event => window.recordConsentCspViolation(event.effectiveDirective));
+  });
+  let exchanges = 0;
+  const countExchanges = request => {
+    if (request.method === "POST" && request.url === "/token") exchanges++;
+  };
+  server.on("request", countExchanges);
+  try {
+    const studio = await context.newPage();
+    await openFixture(studio, fixture);
+    const { code, lease } = await beginPairing(studio);
+    const page = await context.newPage();
+    const cancelled = await browserAuthorization(base, redirect);
+    await previewInBrowser(page, base, cancelled, code, fixtureTitle);
+    const denied = await submitBrowserConsent(page, base, cancelled, events, "取消");
+    assert.equal(denied.searchParams.get("error"), "access_denied");
+    assert.equal(denied.searchParams.has("code"), false);
+    const waiting = await studio.waitForResponse(reply => isPoll(reply.url()) && reply.status() === 200, { timeout: 12_000 });
+    assert.equal((await waiting.json()).status, "waiting");
+    await expect(connected(studio)).toHaveCount(0);
+    assert.equal(exchanges, 0);
+
+    const approved = await browserAuthorization(base, redirect);
+    await previewInBrowser(page, base, approved, code, fixtureTitle);
+    const callback = await submitBrowserConsent(page, base, approved, events, "授权并返回客户端");
+    assert.equal(callback.searchParams.has("error"), false);
+    const token = await redeemBrowserCode(base, approved, callback, { expectedGrantSeconds: 14_400 });
+    assert.equal(exchanges, 1);
+    await expect(connected(studio)).toBeVisible();
+    const scene = await callRelay(token, "scene_state");
+    assert.equal(scene.name, fixtureTitle);
+    assert.deepEqual(scene.dimensions, { width: 19, height: 12, length: 17 });
+    assert.equal(scene.blockCount, 306);
+    assert.deepEqual(violations, [], "no CSP violations across the consent documents");
+    assert.equal((await jsonPost("/studio/close", { lease }, { Origin: base })).status, 204);
+  } finally {
+    server.off("request", countExchanges);
+  }
+}
+
+async function verifyIsolatedConsent(browser, fixture, isolated) {
+  const events = new EventEmitter();
+  const receiver = loopbackReceiver(events);
+  receiver.listen(0, "127.0.0.1");
+  await once(receiver, "listening");
+  let context;
+  try {
+    const receiverOrigin = `http://127.0.0.1:${receiver.address().port}`;
+    const allowedOrigins = new Set([isolated.base, receiverOrigin]);
+    context = await browser.newContext({ viewport: { width: 1440, height: 900 }, serviceWorkers: "block" });
+    await context.route("**/*", route => allowedOrigins.has(new URL(route.request().url()).origin) ? route.continue() : route.abort());
+    await verifyBrowserConsent(context, fixture, isolated, receiverOrigin + "/callback", events);
+    console.log("Isolated OAuth consent passed: cancel and approval reached the loopback receiver by GET after 303 without CSP rejection; only approval redeemed and read the selected project.");
+  } finally {
+    try { await context?.close(); }
+    finally { await new Promise(resolve => receiver.close(resolve)); }
+  }
+}
+
 function monitorRelay(studio) {
-  const requests = { polls: 0, closes: 0 };
+  const requests = { polls: 0, closes: 0, closedLeases: [] };
   studio.on("request", request => {
     if (isPoll(request.url())) requests.polls++;
-    if (isClose(request.url())) requests.closes++;
+    if (isClose(request.url())) {
+      requests.closes++;
+      requests.closedLeases.push(request.postDataJSON().lease);
+    }
   });
   return requests;
 }
@@ -204,9 +324,11 @@ async function verifyPausedWrite(studio, token, project, requests) {
   let confirmations = 0;
   const rejectDelete = dialog => { confirmations++; void dialog.dismiss(); };
   studio.on("dialog", rejectDelete);
-  await studio.evaluate(() => window.heldPoll.release());
   // Wait for a poll that actually reached the relay after the renderer resumed.
-  await studio.waitForResponse(response => isPoll(response.url()) && response.status() === 200, { timeout: 12_000 });
+  await Promise.all([
+    studio.waitForResponse(response => isPoll(response.url()) && response.status() === 200, { timeout: 12_000 }),
+    studio.evaluate(() => window.heldPoll.release()),
+  ]);
   const scene = await call("scene_state");
   assert.equal(scene.projectId, project.projectId);
   assert.equal(scene.generation, project.generation);
@@ -233,7 +355,7 @@ async function disconnectDuringBackoff(studio, requests) {
   await delay(5_100);
   assert.equal(requests.polls, polls);
   assert.equal(requests.closes, 1);
-  await expect(button(studio, "改用 OAuth 配对码")).toBeVisible();
+  await expect(button(studio, "生成配对码")).toBeVisible();
 }
 
 async function verifyExpiryRace(browser, fixture) {
@@ -269,7 +391,9 @@ async function verifyExpiryRace(browser, fixture) {
     assert.equal((await callRelay(token, "scene_state")).blockCount, 306);
     await advanceTo(grant.expiresAt);
     await expect(studio.getByText(/连接授权已到期/)).toBeVisible();
-    await expect(button(studio, "改用 OAuth 配对码")).toBeVisible();
+    await expect(button(studio, "生成配对码")).toBeVisible();
+    await expect.poll(() => requests.closes).toBe(1);
+    assert.ok(requests.closedLeases[0] === grantLease, "Expiry should retire only the authorized lease");
 
     Date.now = wallTime;
     await studio.clock.setSystemTime(wallTime());
@@ -280,8 +404,9 @@ async function verifyExpiryRace(browser, fixture) {
       jsonPost("/studio/close", { lease }, { Origin: origin }),
     ]);
     assert.equal(closed.status, 204);
-    await expect(studio.getByText(/工作台配对已结束/)).toBeVisible();
-    assert.equal(requests.closes, 0);
+    await expect(studio.getByText("中继连接已结束，请重新生成配对码。")).toBeVisible();
+    await expect.poll(() => requests.closes).toBe(2);
+    assert.ok(requests.closedLeases[1] === lease, "The failed poll should retire only the latest pairing lease");
   } finally {
     Date.now = wallTime;
     await context.close();
@@ -327,42 +452,22 @@ async function verifyChimneySwap(studio, call) {
   assert.deepEqual((await read()).blocks, before.blocks);
 }
 
-async function main() {
-  const temporary = await mkdtemp(join(tmpdir(), "voxel-mcp-browser-"));
-  let browser, external, isolated;
+async function verifyOAuth(browser, fixture) {
+  let client;
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
   try {
-    if (process.env.VOXEL_STUDIO_BUILD || (!process.env.STUDIO_URL && !process.env.VOXEL_MCP_BASE)) {
-      const { startTestRelay } = await import("../support/test-host.mjs");
-      const { readStudioBuild } = await import("../../apps/web/server.mjs");
-      const build = process.env.VOXEL_STUDIO_BUILD ?? join(temporary, "build");
-      if (!process.env.VOXEL_STUDIO_BUILD) {
-        const studioRoot = join(__dirname, "../../apps/studio");
-        const vite = join(dirname(require.resolve("vite/package.json", { paths: [studioRoot] })), "bin", "vite.js");
-        execFileSync(process.execPath, [vite, "build", "--outDir", build, "--emptyOutDir"], { cwd: studioRoot, stdio: "inherit" });
-      }
-      isolated = await startTestRelay({ serveUi: await readStudioBuild(build) });
-      studioUrl = relay = isolated.base;
-    }
-    const fixture = process.env.VOXEL_PROJECT_FIXTURE ?? join(temporary, "roof-check.voxelproj");
-    if (!process.env.VOXEL_PROJECT_FIXTURE) {
-      execFileSync(process.execPath, [join(__dirname, "make-roof-fixture.mjs"), fixture]);
-    }
-    const args = ["--enable-unsafe-swiftshader"];
-    if (process.env.VOXEL_TEST_CERT_SPKI) args.push("--ignore-certificate-errors-spki-list=" + process.env.VOXEL_TEST_CERT_SPKI);
-    browser = await chromium.launch({ executablePath: process.env.CHROME_PATH, args });
-    const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
     const studio = await context.newPage();
     const requests = monitorRelay(studio);
     await openFixture(studio, fixture);
     const { code } = await beginPairing(studio);
     const token = await authorizeInBrowser(context, code, undefined, relay, {
-      expectedGrantSeconds: isolated ? 4 * 60 * 60 : undefined,
+      expectedGrantSeconds: 4 * 60 * 60,
     });
     await expect(connected(studio)).toBeVisible();
 
-    if(process.env.VOXEL_MCP_CLIENT) external=await (await import("./cli-client.mjs")).openCliClient(process.env.VOXEL_MCP_CLIENT, relay, token);
+    if (process.env.VOXEL_MCP_CLIENT) client = await (await import("./cli-client.mjs")).openCliClient(process.env.VOXEL_MCP_CLIENT, relay, token);
     async function call(name, args = {}, expectedError = false) {
-      return external ? external.call(name, args, expectedError) : callRelay(token, name, args, expectedError);
+      return client ? client.call(name, args, expectedError) : callRelay(token, name, args, expectedError);
     }
 
     const project = await call("scene_state");
@@ -392,7 +497,7 @@ async function main() {
       images.push(frame.data);
     }
     assert.notEqual(images[0],images[1]);
-    if (external) {
+    if (client) {
       const clientView = await call("scene_render", { source: "direction", direction: "front" });
       assert.equal(clientView.view, "front");
       assert.equal(clientView.generation, project.generation);
@@ -501,18 +606,84 @@ async function main() {
     assert.deepEqual(await call("edit_receipt", { opId: commit.opId }), retrieved);
     assert.deepEqual(await call("edit_receipt", { opId: buildCommit.opId }), buildReceipt);
     assert.equal((await call("scene_selection", {}, true)).error.code, "window_closed");
-    if (isolated) {
-      await verifyExpiryRace(browser, fixture);
-      await (await import("./mcp-direct.browser.mjs")).verifyDirectGrants(browser, relay);
-    }
-    await (await import("../verify-marker.mjs")).writeVerifyMarker("file://" + __filename, undefined, "agent-mcp-browser");
-    console.log(`Chrome ${browser.version()} OAuth/MCP: edits and receipts, poll recovery, renderer pause and expired write, and backoff disconnect passed.`);
-    if (isolated) console.log("Pairing and grant deadlines passed with synchronized Studio and relay clocks.");
   } finally {
-    await external?.close();
-    await browser?.close();
-    if (isolated) await (await import("../support/test-host.mjs")).closeTestRelay(isolated);
-    await rm(temporary, { recursive: true, force: true });
+    try { await client?.close(); }
+    finally { await context.close(); }
+  }
+  console.log(`Chrome ${browser.version()} OAuth/MCP: edits and receipts, poll recovery, renderer pause and expired write, and backoff disconnect passed.`);
+}
+
+async function assertHealth(base, mode, surface) {
+  const health = await fetch(base + "/health", { redirect: "error", signal: AbortSignal.timeout(5_000) });
+  assert.equal(health.status, 200);
+  assert.deepEqual(await health.json(), { ok: true, service: "voxel-studio-relay", protocol: 2, mode, surface, accepting: true });
+}
+
+async function externalScenario(browser, fixture, url, base) {
+  const mode = process.env.VOXEL_TEST_MCP_MODE;
+  const surface = process.env.VOXEL_TEST_MCP_SURFACE;
+  assert.ok(mode === "local" || mode === "oauth", "Set VOXEL_TEST_MCP_MODE to local or oauth for an external scenario");
+  assert.ok(surface === "web" || mode === "local" && surface === "standalone",
+    "Set VOXEL_TEST_MCP_SURFACE to web or standalone for the configured endpoint");
+  studioUrl = url;
+  relay = new URL(base).origin;
+  if (surface === "web") assert.equal(new URL(studioUrl).origin, relay);
+  await assertHealth(relay, mode, surface);
+  if (mode === "oauth") return verifyOAuth(browser, fixture);
+  const { verifyLocalEndpoint } = await import("./mcp-local.browser.mjs");
+  await verifyLocalEndpoint(browser, relay, studioUrl);
+}
+
+function buildStudio(temporary) {
+  if (process.env.VOXEL_STUDIO_BUILD) return process.env.VOXEL_STUDIO_BUILD;
+  const build = join(temporary, "build");
+  const studioRoot = join(__dirname, "../../apps/studio");
+  const vite = join(dirname(require.resolve("vite/package.json", { paths: [studioRoot] })), "bin", "vite.js");
+  execFileSync(process.execPath, [vite, "build", "--outDir", build, "--emptyOutDir"], { cwd: studioRoot, stdio: "inherit" });
+  return build;
+}
+
+async function verifyBothModes(browser, fixture, build) {
+  const { startTestWebRelay, closeTestRelay } = await import("../support/test-host.mjs");
+  const { readStudioBuild } = await import("../../apps/web/server.mjs");
+  const serveUi = await readStudioBuild(build);
+  const hosted = await startTestWebRelay({ serveUi, hostedOAuth: true });
+  try {
+    studioUrl = relay = hosted.base;
+    await assertHealth(relay, "oauth", "web");
+    await verifyOAuth(browser, fixture);
+    await verifyExpiryRace(browser, fixture);
+    await verifyIsolatedConsent(browser, fixture, hosted);
+  } finally {
+    await closeTestRelay(hosted);
+  }
+  const local = await startTestWebRelay({ serveUi });
+  try {
+    await assertHealth(local.base, "local", "web");
+    await (await import("./mcp-local.browser.mjs")).verifyLocalMcp(browser, local);
+  } finally {
+    await closeTestRelay(local);
+  }
+  await (await import("../verify-marker.mjs")).writeVerifyMarker("file://" + __filename, undefined, "agent-mcp-browser");
+}
+
+async function main() {
+  const temporary = await mkdtemp(join(tmpdir(), "voxel-mcp-browser-"));
+  let browser;
+  try {
+    const fixture = process.env.VOXEL_PROJECT_FIXTURE ?? join(temporary, "roof-check.voxelproj");
+    if (!process.env.VOXEL_PROJECT_FIXTURE) execFileSync(process.execPath, [join(__dirname, "make-roof-fixture.mjs"), fixture]);
+    const args = ["--enable-unsafe-swiftshader"];
+    if (process.env.VOXEL_TEST_CERT_SPKI) args.push("--ignore-certificate-errors-spki-list=" + process.env.VOXEL_TEST_CERT_SPKI);
+    browser = await chromium.launch({ executablePath: process.env.CHROME_PATH, args });
+    const { STUDIO_URL, VOXEL_MCP_BASE } = process.env;
+    if (STUDIO_URL || VOXEL_MCP_BASE) {
+      assert.ok(STUDIO_URL && VOXEL_MCP_BASE, "Set both STUDIO_URL and VOXEL_MCP_BASE for an external scenario");
+      await externalScenario(browser, fixture, STUDIO_URL, VOXEL_MCP_BASE);
+    } else await verifyBothModes(browser, fixture, buildStudio(temporary));
+  } finally {
+    try { await browser?.close(); }
+    finally { await rm(temporary, { recursive: true, force: true }); }
   }
 }
 

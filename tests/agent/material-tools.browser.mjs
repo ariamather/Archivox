@@ -4,7 +4,7 @@ import { once } from "node:events";
 import { createServer } from "node:http";
 import { SceneHistory } from "../../packages/core/src/index.ts";
 import { encodeProjectFile } from "../../packages/project-file/src/index.ts";
-import { authorizeWorkspace, button, expect, exportSnapshot, saved, withStudioBrowser } from "./browser-harness.mjs";
+import { localWorkspace, button, expect, exportSnapshot, saved, withStudioBrowser } from "./browser-harness.mjs";
 
 const title = "材料与支撑验收";
 const position = (x, y, z = 2) => ({ x, y, z });
@@ -135,7 +135,7 @@ await withStudioBrowser(async (browser, base) => {
     });
     await button(page, "作为独立副本打开").click();
     await expect(page.getByRole("heading", { name: title, exact: true })).toBeVisible();
-    const mcp = await authorizeWorkspace(page, base, title);
+    const mcp = await localWorkspace(page, base, title);
     const listing = (await mcp.read("domain_describe", { domain: "materials" })).items;
     assert(queries.every(([action]) => listing.some(item => item.action === action && item.effect === "read")));
     assert.equal((await mcp.read("domain_call", { domain: "materials", action: "bill", args: {  } })).totalItems, 10);
@@ -145,7 +145,7 @@ await withStudioBrowser(async (browser, base) => {
     await button(page, "三维视图").click();
     await modelQueries(page, base);
     assert.deepEqual(await exportSnapshot(page), sample.snapshot);
-    console.log("Chrome OAuth MCP and Chat Completions HTTP: all six material tools, part isolation and support, and unchanged project.");
+    console.log("Chrome local MCP and Chat Completions HTTP: all six material tools, part isolation and support, and unchanged project.");
   } finally { await context.close(); }
 });
 

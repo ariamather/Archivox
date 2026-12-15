@@ -6,7 +6,7 @@ import { basename } from "node:path";
 import { readFile } from "node:fs/promises";
 import { vanillaUrl } from "../../apps/studio/src/resourceLibrary.ts";
 import { parseBlockState } from "../../packages/mod-resources/src/index.ts";
-import { authorizeWorkspace, button, openWorkflow, expect, saved, withStudioBrowser } from "./browser-harness.mjs";
+import { localWorkspace, button, openWorkflow, expect, saved, withStudioBrowser } from "./browser-harness.mjs";
 import { guards } from "./create-agent-fixture.mjs";
 
 const { VANILLA_JAR, VOXEL_DECORATIVE_BLOCKS_JAR, VOXEL_ANOTHER_FURNITURE_JAR } = process.env;
@@ -33,7 +33,7 @@ await withStudioBrowser(async (browser, base) => {
     await page.getByLabel("选择模组 JAR").setInputFiles(archives);
     for (const archive of archives) await expect(library.locator(".mod-catalog-file")).toContainText(basename(archive), { timeout: 45_000 });
 
-    const client = await authorizeWorkspace(page, base, title);
+    const client = await localWorkspace(page, base, title);
     const tools = (await client.rpc("tools/list", {})).tools;
     assert(tools.some(tool => tool.name === "domain_call"));
     assert((await client.read("domain_describe", { domain: "materials" })).items.some(action => action.action === "search"));
@@ -73,7 +73,7 @@ await withStudioBrowser(async (browser, base) => {
 
     await page.reload();
     await saved(page);
-    const scoped = await authorizeWorkspace(page, base, title);
+    const scoped = await localWorkspace(page, base, title);
     assert((await scoped.read("domain_describe", { domain: "workflow" })).items.some(action => action.action === "step"));
     for (const row of rows) assert.deepEqual((await scoped.read("domain_call", { domain: "materials", action: "search", args: { query: row.id, limit: 1 } })).blocks[0], row);
     const created = await openWorkflow(scoped, authoredShellGraph({ roles: true, interior: false }));
@@ -84,7 +84,7 @@ await withStudioBrowser(async (browser, base) => {
       components: ["Brace", "Table"], roles: ["@brace", "@table"] } });
     const binding = await step(plan.run, "palette.roles", { bindings: { "@brace": rows[0].id, "@table": rows[1].id } });
     assert.equal(binding.run.nodes["palette.roles"].status, "succeeded");
-    console.log("Chrome OAuth MCP verified bilingual catalog metadata, real tones, default state writes and scoped workflow role binding after reload.");
+    console.log("Chrome local MCP verified bilingual catalog metadata, real tones, default state writes and scoped workflow role binding after reload.");
   } finally { await context.close(); }
 });
 

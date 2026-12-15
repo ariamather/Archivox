@@ -5,7 +5,7 @@ import { readFile } from "node:fs/promises";
 import { authoredShellGraph } from "../studio/workflow-semantic-fixtures.mjs";
 import { SceneHistory } from "../../packages/core/src/index.ts";
 import { encodeProjectFile } from "../../packages/project-file/src/index.ts";
-import { authorizeWorkspace, button, expect, openWorkflow, saved, withStudioBrowser } from "./browser-harness.mjs";
+import { localWorkspace, button, expect, openWorkflow, saved, withStudioBrowser } from "./browser-harness.mjs";
 
 function mosaicFixture(title) {
   const width = 200;
@@ -50,7 +50,7 @@ async function exerciseSmallDelta(browser, base, layers) {
     await button(page, "作为独立副本打开").click();
     await expect(page.getByRole("heading", { name: title, exact: true })).toBeVisible({ timeout: 120_000 });
     await saved(page);
-    const client = await authorizeWorkspace(page, base, title);
+    const client = await localWorkspace(page, base, title);
     const { step } = workflowActions(client);
     await openWorkflow(client, authoredShellGraph({ interior: false }), { humanApproval: true });
     const guide = { guideId: "cap", kind: "mass", name: "Cap",
@@ -120,7 +120,7 @@ await withStudioBrowser(async (browser, base) => {
   await button(page, "作为独立副本打开").click();
   await expect(page.getByRole("heading", { name: title, exact: true })).toBeVisible();
   await saved(page);
-  const { call, read } = await authorizeWorkspace(page, base, title);
+  const { call, read } = await localWorkspace(page, base, title);
   const state = await read("scene_state");
   assert.equal(state.blockCount, 40_000);
   const [artifact, result] = await Promise.all([

@@ -1,13 +1,13 @@
 import { writeVerifyMarker } from "../verify-marker.mjs";
 import assert from "node:assert/strict";
-import { authorizeWorkspace, button, expect, saved, withStudioBrowser } from "./browser-harness.mjs";
+import { localWorkspace, button, expect, saved, withStudioBrowser } from "./browser-harness.mjs";
 
 await withStudioBrowser(async (browser, base) => {
   const page = await (await browser.newContext()).newPage();
   await page.goto(base);
   await saved(page);
   const title = await page.locator("h1").first().textContent();
-  const { call, read } = await authorizeWorkspace(page, base, title);
+  const { call, read } = await localWorkspace(page, base, title);
   const guards = ({ projectId, revision, contextRevision }) => ({
     projectId, revision, contextRevision,
   });

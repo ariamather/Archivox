@@ -87,3 +87,27 @@ test("Vite examines transitive static output chunks for each HTML entry", async 
   `);
   await assert.rejects(bundle(split), /index\.html statically loads .*agent\/router\/dispatch\.ts/);
 });
+
+test("Studio admits the lightweight Relay endpoint and keeps the connection transport and panels lazy", async t => {
+  const { write, bundle } = fixture(t);
+  const render = "apps/studio/src/headlessRender.ts";
+  write("apps/studio/src/agentRelayEndpoint.ts", 'export const value = "/mcp";');
+  write(render, 'import { value } from "./agentRelayEndpoint"; console.log(value);');
+  await bundle();
+  const heavy = ["agentRelay.ts", "agentRelayCalls.ts", "agentRelayDelivery.ts", "agent/useRelayConnection.ts",
+    "agent/LocalMcpPanel.tsx", "agent/WebOAuthPanel.tsx"];
+  for (const path of heavy) {
+    write(`apps/studio/src/${path}`, "export const value = 42;");
+    write("apps/studio/src/agentRelayEndpoint.ts", `export { value } from "./${path}";`);
+    await assert.rejects(bundle(), error => error.message.includes("Unexpected Studio static import") && error.message.includes(path));
+  }
+  write("apps/studio/src/agentRelayEndpoint.ts", 'export const value = "/mcp";');
+  write(render, `
+    import { value } from "./agentRelayEndpoint";
+    console.log(value);
+    import("./agentRelayCalls.ts").then(module => console.log(module.value));
+  `);
+  await bundle();
+  await assert.rejects(bundle(id => /\/agentRelay(?:Endpoint|Calls)\.ts$/.test(id) ? "mixed" : undefined),
+    /render\.html statically loads .*agentRelayCalls\.ts/);
+});

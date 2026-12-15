@@ -5,7 +5,7 @@ import { plannedWholeGraph } from "../../packages/core/test/fixtures/workflow-gr
 import { SceneHistory } from "../../packages/core/src/index.ts";
 import { encodeProjectFile } from "../../packages/project-file/src/index.ts";
 import { exerciseReviewWaivers } from "./workflow-review-waivers.mjs";
-import { authorizeWorkspace, button, expect, exportSnapshot, openWorkflow, saved, withStudioBrowser } from "../agent/browser-harness.mjs";
+import { localWorkspace, button, expect, exportSnapshot, openWorkflow, saved, withStudioBrowser } from "../agent/browser-harness.mjs";
 import { writeVerifyMarker } from "../verify-marker.mjs";
 
 const evidence = process.env.WORKFLOW_CUSTOM_CANVAS_PROOF;
@@ -418,8 +418,8 @@ await writeVerifyMarker(import.meta.url, materialBranches);
 async function connectWorkspace(page, base, title) {
   const agent = page.getByRole("complementary", { name: "建筑 Agent" });
   if (!await agent.isVisible()) await button(page, "Agent").click();
-  if (!await button(agent, "改用 OAuth 配对码").isVisible()) await button(agent, "本地 MCP").click();
-  const client = await authorizeWorkspace(page, base, title);
+  if (!await agent.getByText("本机 MCP 已就绪", { exact: true }).isVisible()) await button(agent, "MCP").click();
+  const client = await localWorkspace(page, base, title);
   await button(page, "Agent").click();
   return client;
 }

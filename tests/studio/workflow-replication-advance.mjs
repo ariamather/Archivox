@@ -4,7 +4,7 @@ import { once } from "node:events";
 import { createServer } from "node:http";
 import { fileURLToPath } from "node:url";
 import { SceneHistory } from "../../packages/core/src/index.ts";
-import { authorizeWorkspace, button, expect, exportSnapshot, saved } from "../agent/browser-harness.mjs";
+import { localWorkspace, button, expect, exportSnapshot, saved } from "../agent/browser-harness.mjs";
 import { calibrationPhoto, cropCalibrationPhoto, pickCalibration } from "./workflow-replication-calibration.mjs";
 
 const actor = { kind: "system", actorId: "workflow-auto" };
@@ -246,8 +246,8 @@ async function directMcpG0(client) {
 async function openMcp(page, base, title) {
   const agent = page.getByRole("complementary", { name: "建筑 Agent" });
   if (!await agent.isVisible()) await button(page, "Agent").click();
-  if (!await button(agent, "改用 OAuth 配对码").isVisible()) await button(agent, "本地 MCP").click();
-  return authorizeWorkspace(page, base, title);
+  if (!await agent.getByText("本机 MCP 已就绪", { exact: true }).isVisible()) await button(agent, "MCP").click();
+  return localWorkspace(page, base, title);
 }
 
 async function coldSavedView({ page, base, title }, record) {

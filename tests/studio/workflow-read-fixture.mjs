@@ -51,7 +51,7 @@ export async function installReader() {
     return blocks.apply(this, args);
   };
   const session = "workflow-reader", owner = "reader-connection";
-  const relay = { id: owner, controller: new AbortController() };
+  const relay = { id: owner, controller: new AbortController(), binding: { session, projectId: undefined } };
   let fixture, workspace, boardRead;
   const gates = {};
   const previews = { staged: { current: undefined }, show() {}, discard() { this.staged.current = undefined; } };
@@ -63,6 +63,7 @@ export async function installReader() {
   }
   async function open(representBoard = false) {
     const build = read();
+    relay.binding.projectId = build.projectId;
     const projectScene = await loadProjectScene(build.projectId);
     fixture = await readFixture(session, projectScene, build, build.projectBounds);
     if (representBoard) fixture.publication.present(true, boardRead);
@@ -86,7 +87,7 @@ export async function installReader() {
     workspace = { session, get model() { return acquire().model; }, tools,
       runWorkflowTool: (_name, args, caller, signal, _owner, _mutation, _window, pin) => readPublishedWorkflow(acquire, pin, args, caller, signal) };
   }
-  const dispatch = relayDispatch(host, { previews }, owner);
+  const dispatch = relayDispatch(host, { previews }, relay);
   const send = (name, args) => dispatch(name, args, fixture.handle.signal);
   const target = candidateId => candidateId === undefined
     ? { revision: fixture.acquireConfirmedRead().snapshot.head.generation } : { candidateId };

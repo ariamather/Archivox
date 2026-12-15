@@ -1,9 +1,12 @@
 import assert from "node:assert/strict";
-import { authorizeDirectWorkspace, authorizeWorkspace, button, expect, saved, withStudioBrowser } from "./browser-harness.mjs";
+import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { once } from "node:events";
+import { authorizeWorkspace, localWorkspace, button, expect, saved, withStudioBrowser } from "./browser-harness.mjs";
 import { openCliClient } from "./cli-client.mjs";
 import { writeVerifyMarker } from "../verify-marker.mjs";
 
-await withStudioBrowser(async (browser, base) => {
+async function hostedContract(browser, base) {
   const context = await browser.newContext();
   const clients = [];
   try {
@@ -46,22 +49,103 @@ await withStudioBrowser(async (browser, base) => {
     ]);
     assert.deepEqual(await codex.call("edit_receipt", { opId }), receipt);
 
-    const direct = await authorizeDirectWorkspace(page, base);
-    for (const kind of ["codex", "claude"]) {
-      const cli = await openCliClient(kind, base, direct.token);
-      clients.push(cli);
-      const domains = await cli.call("domain_describe");
-      assert.equal(domains.items.length, 9, kind);
-      const scene = await cli.call("scene_state");
-      assert.equal(scene.projectId, state.projectId, kind);
-      assert.deepEqual(scene.dimensions, state.dimensions, kind);
-      assert.equal((await cli.call("edit_receipt", { opId })).status, "unknown", kind);
-    }
-    await expect(page.getByText("已连接此工程", { exact: true })).toBeVisible();
   } finally {
     await Promise.all(clients.map(client => client.close()));
     await context.close();
   }
-});
+}
+
+async function startLocalProcess(build, port, traffic) {
+  const module = new URL("../../apps/web/server.mjs", import.meta.url).href;
+  const source = `
+    import { createWebRelay, readStudioBuild } from ${JSON.stringify(module)};
+    const relay = createWebRelay({ port: Number(process.argv[2]), serveUi: await readStudioBuild(process.argv[1]) });
+    relay.server.on("request", request => {
+      if (request.url !== "/mcp") return;
+      process.send({ authorizationPresent: Object.hasOwn(request.headers, "authorization"),
+        originPresent: Object.hasOwn(request.headers, "origin") });
+    });
+    relay.server.on("listening", () => process.send({ base: relay.base }));
+    relay.listen();
+  `;
+  const child = spawn(process.execPath, ["--input-type=module", "--eval", source, build, String(port)],
+    { stdio: ["ignore", "ignore", "inherit", "ipc"] });
+  let closing = false;
+  const exited = once(child, "exit");
+  async function close() {
+    if (!closing) {
+      closing = true;
+      child.kill();
+    }
+    await exited;
+  }
+  try {
+    const [message] = await Promise.race([
+      once(child, "message", { signal: AbortSignal.timeout(15_000) }),
+      exited.then(() => { throw new Error("Local Web Relay exited before it listened"); }),
+    ]);
+    child.on("message", event => traffic.push(event));
+    return { base: message.base, pid: child.pid, close };
+  } catch (error) {
+    await close();
+    throw error;
+  }
+}
+
+async function localContract(browser, build) {
+  const traffic = [];
+  const clients = [];
+  const context = await browser.newContext();
+  let process;
+  try {
+    process = await startLocalProcess(build, 0, traffic);
+    const { base, pid } = process;
+    const port = Number(new URL(base).port);
+    const page = await context.newPage();
+    await page.goto(base);
+    const api = await localWorkspace(page, base);
+    const expected = await api.read("scene_state");
+    const start = traffic.length;
+    for (const kind of ["codex", "claude"]) {
+      const client = await openCliClient(kind, base);
+      clients.push(client);
+      assert.equal((await client.call("domain_describe")).items.length, 9, kind);
+      assert.equal((await client.call("scene_state")).projectId, expected.projectId, kind);
+    }
+    const [codex, claude] = clients;
+    const opId = randomUUID();
+    const creation = { domain: "workflow", action: "create", args: { opId, guards: expected.guards } };
+    const initial = await codex.call("domain_call", creation);
+    assert.equal((await claude.call("domain_call", creation)).run.runId, initial.run.runId);
+    assert.deepEqual(await claude.call("edit_receipt", { opId }), initial.receipt);
+    assert.ok(traffic.length > start);
+    assert.ok(traffic.slice(start).every(row => !row.authorizationPresent && !row.originPresent));
+    await process.close();
+    process = await startLocalProcess(build, port, traffic);
+    assert.equal(process.base, base);
+    assert.notEqual(process.pid, pid);
+    await localWorkspace(page, base, expected.name);
+    for (const client of clients) {
+      assert.equal((await client.call("scene_state")).projectId, expected.projectId);
+      assert.deepEqual(await client.call("edit_receipt", { opId }), initial.receipt);
+      assert.equal((await client.call("domain_call", creation)).run.runId, initial.run.runId);
+    }
+    assert.ok(traffic.every(row => !row.authorizationPresent && !row.originPresent));
+    assert.equal((await api.read("scene_state")).revision, expected.revision);
+    console.log("Local Codex and Claude kept one durable operation across a same-URL Relay process restart (no Authorization or Origin headers).");
+  } finally {
+    try { await Promise.all(clients.map(client => client.close())); }
+    finally {
+      try { await context.close(); }
+      finally { await process?.close(); }
+    }
+  }
+}
+
+await withStudioBrowser(async (browser, base, build) => {
+  await hostedContract(browser, base);
+  console.log("Hosted Codex and Claude shared an OAuth grant, with other-window isolation and a close-time receipt.");
+  await localContract(browser, build);
+}, { hostedOAuth: true });
 
 await writeVerifyMarker(import.meta.url);

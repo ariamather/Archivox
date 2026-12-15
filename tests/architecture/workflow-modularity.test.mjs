@@ -73,3 +73,28 @@ test("retirement gate rejects obsolete modules, wiring, catalog leaves and guest
   assert.equal(result.status, 1);
   for (const path of Object.keys(invalid)) assert.ok(result.stderr.includes(path + ":"), path);
 });
+
+test("each MCP transport rejects both the retired workflow switch and the retired endpoint", t => {
+  const cwd = mkdtempSync(join(tmpdir(), "mcp-transport-boundaries-"));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  execFileSync("git", ["init", "-q"], { cwd });
+  const paths = [
+    ...["deployment", "local", "windows", "mcp", "oauth", "server", "tools"].map(name => `apps/relay/${name}.mjs`),
+    "apps/web/server.mjs",
+    ...["agentRelay", "agentRelayEndpoint", "agentRelayCalls", "agentRelayDelivery", "agent/router/types",
+      "agent/useRelayConnection"].map(name => `apps/studio/src/${name}.ts`),
+    ...["AgentConnections", "LocalMcpPanel", "WebOAuthPanel"].map(name => `apps/studio/src/agent/${name}.tsx`),
+  ];
+  for (const [source, violation] of [
+    ["const workflow = true;", "Retired MCP workflow switch"],
+    ['const endpoint = "/mcp/workflow";', "Retired construction contract /mcp/workflow"],
+  ]) {
+    for (const path of paths) {
+      mkdirSync(dirname(join(cwd, path)), { recursive: true });
+      writeFileSync(join(cwd, path), source);
+    }
+    const result = spawnSync(process.execPath, [script], { cwd, encoding: "utf8" });
+    assert.equal(result.status, 1);
+    for (const path of paths) assert.ok(result.stderr.includes(`${path}: ${violation}`), path);
+  }
+});

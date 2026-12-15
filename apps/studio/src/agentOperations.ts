@@ -11,6 +11,7 @@ export type AgentAuthority = {
   projectId: string;
   owner: string;
   windowId: string;
+  mountId?: string;
   caller?: Exclude<WorkflowCaller, "user">;
   verify: () => void;
 };
@@ -72,17 +73,21 @@ function handoffKey(authority: AgentAuthority, opId: string) {
   return JSON.stringify([ownerKey(authority), opId]);
 }
 
+function memoryHandoffKey(authority: AgentAuthority, opId: string) {
+  return JSON.stringify([handoffKey(authority, opId), authority.mountId]);
+}
+
 function rememberProjectHandoff(authority: AgentAuthority, target: string, entry: Entry) {
   const library = agentLibrary();
   let handoffs = projectHandoffs.get(library);
   if (!handoffs) projectHandoffs.set(library, handoffs = new Map());
-  const key = handoffKey({ ...authority, projectId: target }, entry.receipt.opId);
+  const key = memoryHandoffKey({ ...authority, projectId: target }, entry.receipt.opId);
   if (handoffs.size >= receiptLimit && !handoffs.has(key)) handoffs.delete(handoffs.keys().next().value!);
   handoffs.set(key, entry);
 }
 
 function findProjectHandoff(authority: AgentAuthority, opId: string) {
-  return projectHandoffs.get(agentLibrary())?.get(handoffKey(authority, opId));
+  return projectHandoffs.get(agentLibrary())?.get(memoryHandoffKey(authority, opId));
 }
 
 function workflowReceiptId(projectId: string, kind: "start" | "final", operation: string) {

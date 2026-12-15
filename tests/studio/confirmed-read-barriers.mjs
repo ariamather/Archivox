@@ -12,7 +12,7 @@ async function connect(page) {
     const relay = { id: "barrier-reader", binding: { session, projectId: "session-fixture" }, controller };
     const host = { mounted: () => true, providerOwner: "board", providerSignal: () => undefined,
       readRelay: () => relay, readLatest: () => probe.app.workspace };
-    const send = relayDispatch(host, {}, relay.id);
+    const send = relayDispatch(host, {}, relay);
     probe.send = (name, args = {}) => send(name, args, controller.signal);
     probe.counts = { transactions: 0, runPayloads: 0, arrays: 0 };
     const tx = IDBDatabase.prototype.transaction;

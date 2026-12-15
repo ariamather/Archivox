@@ -2,7 +2,7 @@ import { writeVerifyMarker } from "../verify-marker.mjs";
 import { authoredShellGraph, houseExecutionInput } from "../studio/workflow-semantic-fixtures.mjs";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { authorizeWorkspace, button, openWorkflow, expect, saved, withStudioBrowser } from "./browser-harness.mjs";
+import { localWorkspace, button, openWorkflow, expect, saved, withStudioBrowser } from "./browser-harness.mjs";
 
 const guards = ({ projectId, revision, contextRevision }) => ({
   projectId, revision, contextRevision,
@@ -30,7 +30,7 @@ await withStudioBrowser(async (browser, base) => {
   }
 
   async function connect() {
-    const client = await authorizeWorkspace(page, base, "工作流集成验收");
+    const client = await localWorkspace(page, base, "工作流集成验收");
     assert.equal((await client.rpc("tools/list", {})).tools.length, 13);
     const workflow = await client.read("domain_describe", { domain: "workflow" });
     assert.deepEqual(workflow.items.map(item => item.action), ["get", "create", "step", "view", "attach_reference"]);

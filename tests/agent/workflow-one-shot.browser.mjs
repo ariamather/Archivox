@@ -4,7 +4,7 @@ import { SceneHistory } from "../../packages/core/src/index.ts";
 import { createTemplateGraph } from "../../packages/core/src/workflowTemplates.ts";
 import { encodeProjectFile } from "../../packages/project-file/src/index.ts";
 import { prepareReplicationReferenceInput } from "../../apps/studio/src/workflowReplicationInputs.ts";
-import { authorizeDirectWorkspace, button, expect, saved, withStudioBrowser } from "./browser-harness.mjs";
+import { localWorkspace, button, expect, saved, withStudioBrowser } from "./browser-harness.mjs";
 
 const projectSize = { width: 12, height: 8, length: 12 };
 const sizeOf = reply => Buffer.byteLength(JSON.stringify(reply), "utf8");
@@ -32,7 +32,7 @@ async function openProject(browser, base, title, blocks = []) {
   await button(page, "作为独立副本打开").click();
   await expect(page.getByRole("heading", { name: title, exact: true })).toBeVisible();
   await saved(page);
-  return { page, close: () => context.close(), client: await authorizeDirectWorkspace(page, base) };
+  return { page, close: () => context.close(), client: await localWorkspace(page, base) };
 }
 
 async function attachStyle(page, call, state, cues = 1) {

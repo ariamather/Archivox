@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { SceneHistory } from "../../packages/core/src/index.ts";
 import { encodeProjectFile } from "../../packages/project-file/src/index.ts";
-import { authorizeWorkspace, button, expect, exportSnapshot, saved, withStudioBrowser } from "./browser-harness.mjs";
-import { closeTestRelay, createTestSsr, startTestRelay } from "../support/test-host.mjs";
+import { localWorkspace, button, expect, exportSnapshot, saved, withStudioBrowser } from "./browser-harness.mjs";
+import { closeTestRelay, createTestSsr, startTestWebRelay } from "../support/test-host.mjs";
 
 const title = "结构视图提交验收";
 const p = (x, y = 1, z = 1) => ({ x, y, z });
@@ -78,7 +78,7 @@ async function selectionState(page) {
 async function switchPartsDuringCommit(page, base, initial, next) {
   await page.route("https://piston-data.mojang.com/**", route => route.abort());
   await importFixture(page, base);
-  const mcp = await authorizeWorkspace(page, base, title);
+  const mcp = await localWorkspace(page, base, title);
   const original = await mcp.read("scene_state");
   await mcp.read("domain_call", { domain: "construction", action: "set_components", args: { opId: crypto.randomUUID(), guards: guards(original), components: [root, leaf, sparse] } });
   await saved(page);
@@ -126,7 +126,7 @@ async function testSelectionCleanup(browser) {
   const vite = await createTestSsr({ plugins: [editorProbe()], logLevel: "error" });
   let relay;
   try {
-    relay = await startTestRelay({ serveUi(req, res, path) {
+    relay = await startTestWebRelay({ serveUi(req, res, path) {
       if (path !== "/" && !/^\/(src|packages|@|node_modules|archivox\.svg|favicon\.ico)/u.test(path)) return false;
       vite.middlewares(req, res, () => res.writeHead(404).end());
       return true;
@@ -159,7 +159,7 @@ await withStudioBrowser(async (browser, base) => {
   page.on("pageerror", error => console.error(error));
   page.setDefaultTimeout(12000);
   await importFixture(page, base);
-  const mcp = await authorizeWorkspace(page, base, title);
+  const mcp = await localWorkspace(page, base, title);
   const original = await mcp.read("scene_state");
   const manual = await mcp.read("domain_call", { domain: "construction", action: "set_components", args: { opId: crypto.randomUUID(), guards: guards(original), components: [root, leaf, sparse] } });
   assert.equal(manual.components, 3);
@@ -226,7 +226,7 @@ await withStudioBrowser(async (browser, base) => {
   await page.reload();
   await saved(page);
   await expect(button(page, leaf.name)).toBeVisible();
-  const reopened = await authorizeWorkspace(page, base, title);
+  const reopened = await localWorkspace(page, base, title);
   const restored = await reopened.read("scene_parts");
   assert.deepEqual(restored.components.find(part => part.id === leaf.id).cells, leaf.cells);
   const after = await reopened.read("scene_context");

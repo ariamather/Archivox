@@ -2,11 +2,16 @@ use std::io::{self, BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
 use std::sync::{mpsc, Arc, Condvar, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, Manager, State};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
 use tokio::sync::oneshot;
 
 const RELAY_PORT: u16 = 4189;
+const HEALTH_CONNECT_TIMEOUT: Duration = Duration::from_millis(3_500);
+const HEALTH_READ_TIMEOUT: Duration = Duration::from_millis(400);
+const MAX_HEALTH_RESPONSE: u64 = 8_192;
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(6);
 const CANDIDATE_REAP_TIMEOUT: Duration = Duration::from_secs(1);
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(2);
@@ -82,12 +87,13 @@ impl RelayStarter {
                 return Err("本机 MCP 中继正在启动。请重试。".into());
             }
         }
-        let client = health_client()?;
-        let base = format!("http://127.0.0.1:{port}");
-        if ready(&client, &base).await {
-            return self.check_shutdown();
+        match wait_for_draining(port).await {
+            Probe::Ready => return self.check_shutdown(),
+            Probe::NoListener => {}
+            probe => return Err(probe_error(probe, port)),
         }
 
+        self.check_shutdown()?;
         let launched = self.spawn(make_command()?, port)?;
         let startup = tokio::time::timeout(self.startup_timeout + CANDIDATE_REAP_TIMEOUT, launched)
             .await
@@ -96,13 +102,15 @@ impl RelayStarter {
 
         // Check health after our child confirmed its bind or was reaped. In the
         // latter case another relay can have won the bind race.
-        let healthy = ready(&client, &base).await;
+        let probe = wait_for_draining(port).await;
         let state = self.lifecycle.state.lock().unwrap();
         if state.shutting_down {
             return Err(SHUTTING_DOWN.into());
         }
-        if healthy {
-            return Ok(());
+        match probe {
+            Probe::Ready => return Ok(()),
+            Probe::NoListener => {}
+            _ => return Err(probe_error(probe, port)),
         }
 
         let message = format!("中继启动失败。请检查 Node.js 版本及本机端口 {port} 是否被占用。");
@@ -291,26 +299,102 @@ fn exit_description(exit: &io::Result<ExitStatus>) -> String {
     }
 }
 
-fn health_client() -> Result<reqwest::Client, String> {
-    reqwest::Client::builder()
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_millis(400))
-        .build()
-        .map_err(|_| "无法检查本机中继。".into())
+#[derive(Debug, PartialEq, Eq)]
+enum Probe {
+    NoListener,
+    Ready,
+    Draining,
+    Incompatible,
+    Timeout,
 }
 
-async fn ready(client: &reqwest::Client, base: &str) -> bool {
-    let Ok(response) = client.get(format!("{base}/health")).send().await else {
-        return false;
-    };
-    if !response.status().is_success() {
-        return false;
+fn classify_health(health: serde_json::Value) -> Probe {
+    use serde_json::json;
+    if health.as_object().map(|fields| fields.len()) != Some(6)
+        || health["ok"] != json!(true)
+        || health["service"] != "voxel-studio-relay"
+        || health["protocol"].as_u64() != Some(2)
+        || health["mode"] != "local"
+        || health["surface"] != "standalone"
+    {
+        return Probe::Incompatible;
     }
-    let Ok(health) = response.json::<serde_json::Value>().await else {
-        return false;
+    match health["accepting"].as_bool() {
+        Some(true) => Probe::Ready,
+        Some(false) => Probe::Draining,
+        None => Probe::Incompatible,
+    }
+}
+
+fn parse_health_response(bytes: &[u8]) -> Probe {
+    let Some(split) = bytes.windows(4).position(|window| window == b"\r\n\r\n") else {
+        return Probe::Incompatible;
     };
-    health.get("service").and_then(|value| value.as_str()) == Some("voxel-studio-relay")
+    let head = &bytes[..split];
+    let status_line = head
+        .windows(2)
+        .position(|window| window == b"\r\n")
+        .map_or(head, |end| &head[..end]);
+    let status_ok = status_line == b"HTTP/1.1 200"
+        || status_line.starts_with(b"HTTP/1.1 200 ")
+        || status_line == b"HTTP/1.0 200"
+        || status_line.starts_with(b"HTTP/1.0 200 ");
+    if !status_ok {
+        return Probe::Incompatible;
+    }
+    match serde_json::from_slice(&bytes[split + 4..]) {
+        Ok(health) => classify_health(health),
+        Err(_) => Probe::Incompatible,
+    }
+}
+
+async fn ready(port: u16) -> Probe {
+    let mut stream = match tokio::time::timeout(
+        HEALTH_CONNECT_TIMEOUT,
+        TcpStream::connect(("127.0.0.1", port)),
+    )
+    .await
+    {
+        Ok(Ok(stream)) => stream,
+        Ok(Err(error)) if error.kind() == io::ErrorKind::ConnectionRefused => {
+            return Probe::NoListener;
+        }
+        Ok(Err(_)) => return Probe::Incompatible,
+        Err(_) => return Probe::Timeout,
+    };
+    let request = format!("GET /health HTTP/1.0\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n");
+    match tokio::time::timeout(HEALTH_READ_TIMEOUT, async {
+        stream.write_all(request.as_bytes()).await?;
+        let mut response = Vec::new();
+        stream.take(MAX_HEALTH_RESPONSE).read_to_end(&mut response).await?;
+        Ok::<_, io::Error>(response)
+    })
+    .await
+    {
+        Ok(Ok(bytes)) => parse_health_response(&bytes),
+        Ok(Err(_)) => Probe::Incompatible,
+        Err(_) => Probe::Timeout,
+    }
+}
+
+async fn wait_for_draining(port: u16) -> Probe {
+    let deadline = Instant::now() + Duration::from_millis(1_200);
+    loop {
+        let probe = ready(port).await;
+        if probe != Probe::Draining || Instant::now() >= deadline {
+            return probe;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+fn probe_error(probe: Probe, port: u16) -> String {
+    match probe {
+        Probe::Incompatible => format!("端口 {port} 上的服务与本机 MCP 中继不兼容。请退出旧服务或升级。"),
+        Probe::Draining => format!("端口 {port} 上的本机 MCP 中继正在退出。请重试。"),
+        Probe::Timeout => format!("检查端口 {port} 上的本机 MCP 中继超时。请重试。"),
+        _ => unreachable!("only failed probes are reported"),
+    }
 }
 
 fn node_path() -> Option<PathBuf> {
@@ -406,7 +490,6 @@ mod tests {
     use super::*;
     use std::io::Write;
     use std::net::TcpListener;
-    use std::time::Instant;
 
     fn available_port() -> u16 {
         TcpListener::bind(("127.0.0.1", 0))
@@ -443,6 +526,101 @@ mod tests {
             "desktop relay did not exit with code {code}"
         );
     }
+
+    fn probe_server(response: Option<&'static str>) -> (u16, std::thread::JoinHandle<()>) {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let worker = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            if let Some(response) = response {
+                let mut request = String::new();
+                let mut reader = BufReader::new(&mut socket);
+                while reader.read_line(&mut request).unwrap() != 0 && !request.ends_with("\r\n\r\n") {}
+                socket.write_all(response.as_bytes()).unwrap();
+            } else {
+                std::thread::sleep(Duration::from_millis(600));
+            }
+        });
+        (port, worker)
+    }
+
+    #[tokio::test]
+    async fn no_listener_is_reported_separately() {
+        let port = available_port();
+        assert_eq!(ready(port).await, Probe::NoListener);
+    }
+
+    #[tokio::test]
+    async fn incompatible_responders_are_never_borrowed_or_replaced() {
+        for response in [
+            "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{\"ok\":true,\"service\":\"voxel-studio-relay\"}",
+            "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{\"ok\":true,\"service\":\"voxel-studio-relay\",\"protocol\":2,\"mode\":\"local\",\"surface\":\"web\",\"accepting\":true}",
+            "HTTP/1.1 302 Found\r\nLocation: /health\r\nContent-Length: 0\r\n\r\n",
+        ] {
+            let (port, responder) = probe_server(Some(response));
+            let failure = RelayStarter::default()
+                .ensure(port, || panic!("spawn on an incompatible listener"))
+                .await
+                .unwrap_err();
+            assert!(failure.contains("不兼容"), "{failure}");
+            responder.join().unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn draining_is_retried_before_owning_the_released_port() {
+        const DRAINING: &str = "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{\"ok\":true,\"service\":\"voxel-studio-relay\",\"protocol\":2,\"mode\":\"local\",\"surface\":\"standalone\",\"accepting\":false}";
+        let (port, responder) = probe_server(Some(DRAINING));
+        assert_eq!(ready(port).await, Probe::Draining);
+        responder.join().unwrap();
+
+        let (port, responder) = probe_server(Some(DRAINING));
+        let starter = RelayStarter::default();
+        starter.ensure(port, test_relay_command).await.unwrap();
+        responder.join().unwrap();
+        starter.shutdown();
+        assert_exited(&starter, 0);
+    }
+
+    #[tokio::test]
+    async fn an_unresponsive_listener_does_not_trigger_spawn() {
+        let (port, responder) = probe_server(None);
+        let failure = RelayStarter::default()
+            .ensure(port, || panic!("spawn after an HTTP timeout"))
+            .await
+            .unwrap_err();
+        assert!(failure.contains("超时"), "{failure}");
+        responder.join().unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_killed_sidecar_is_replaced_on_the_same_port() {
+        let starter = RelayStarter::default();
+        let port = available_port();
+        let root = tempfile::tempdir().unwrap();
+        let pid_file = root.path().join("pid");
+        starter.ensure(port, || {
+            let command = test_relay_command()?;
+            let before_entry = "import { writeFileSync } from 'node:fs'; writeFileSync(process.env.VOXEL_TEST_PID_FILE, String(process.pid));";
+            let mut recorded = Command::new(command.get_program());
+            recorded
+                .args(["--import", &format!("data:text/javascript,{before_entry}")])
+                .args(command.get_args())
+                .current_dir(command.get_current_dir().unwrap())
+                .env_remove("NODE_OPTIONS")
+                .env("VOXEL_TEST_PID_FILE", &pid_file);
+            Ok(recorded)
+        }).await.unwrap();
+        let pid = std::fs::read_to_string(pid_file).unwrap();
+        assert!(Command::new(node_path().unwrap())
+            .args(["-e", "process.kill(Number(process.argv[1]))", &pid])
+            .status().unwrap().success());
+        wait_for_exit(&starter);
+        starter.ensure(port, test_relay_command).await.unwrap();
+        starter.shutdown();
+        assert_exited(&starter, 0);
+    }
+
 
     #[tokio::test]
     async fn concurrent_ensure_spawns_once() {
@@ -486,16 +664,53 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn parent_eof_wakes_an_active_poll_and_releases_the_port() {
+        let starter = RelayStarter::default();
+        let port = available_port();
+        starter.ensure(port, test_relay_command).await.unwrap();
+        let base = format!("http://127.0.0.1:{port}");
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(3))
+            .build()
+            .unwrap();
+        let lease = "87654321-abcd-4321-1234-0123456789ab";
+        let post = |path: &str, body: serde_json::Value| {
+            client.post(format!("{base}/studio/{path}"))
+                .header("Origin", "http://127.0.0.1:5173")
+                .json(&body)
+                .send()
+        };
+        let connect = post("connect", serde_json::json!({
+            "lease": lease, "protocol": 2, "expectedMode": "local",
+            "sessionId": "fixture", "projectId": "fixture", "projectTitle": "Fixture"
+        })).await.unwrap();
+        assert_eq!(connect.status(), reqwest::StatusCode::CREATED);
+        let poll = || post("poll", serde_json::json!({ "lease": lease }));
+        assert_eq!(poll().await.unwrap().status(), reqwest::StatusCode::OK);
+        let (mut first, mut second) = (Box::pin(poll()), Box::pin(poll()));
+        let (conflict, held) = tokio::select! {
+            response = &mut first => (response, second),
+            response = &mut second => (response, first),
+        };
+        assert_eq!(conflict.unwrap().status(), reqwest::StatusCode::CONFLICT);
+        let started = Instant::now();
+        starter.shutdown();
+        assert_eq!(held.await.unwrap().status(), reqwest::StatusCode::GONE);
+        assert!(started.elapsed() < Duration::from_millis(1_400));
+        assert_exited(&starter, 0);
+        assert_eq!(ready(port).await, Probe::NoListener);
+    }
+
+    #[tokio::test]
     async fn dropping_the_parent_writer_releases_the_listener() {
         let starter = RelayStarter::default();
         let port = available_port();
         starter.ensure(port, test_relay_command).await.unwrap();
         // Dropping the host's last handle closes the pipe without running shutdown.
         drop(starter);
-        let client = health_client().unwrap();
-        let base = format!("http://127.0.0.1:{port}");
         let deadline = Instant::now() + SHUTDOWN_TIMEOUT;
-        while ready(&client, &base).await {
+        while ready(port).await != Probe::NoListener {
             assert!(Instant::now() < deadline, "relay did not exit after EOF");
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
@@ -512,13 +727,7 @@ mod tests {
             .await
             .unwrap();
         borrower.shutdown();
-        assert!(
-            ready(
-                &health_client().unwrap(),
-                &format!("http://127.0.0.1:{port}")
-            )
-            .await
-        );
+        assert_eq!(ready(port).await, Probe::Ready);
         owner.shutdown();
         assert_exited(&owner, 0);
     }
@@ -528,7 +737,6 @@ mod tests {
         let owner = RelayStarter::default();
         let borrower = RelayStarter::default();
         let port = available_port();
-        let base = format!("http://127.0.0.1:{port}");
         borrower
             .ensure(port, || {
                 // Bind after the borrower's initial health check and before its spawn.
@@ -547,7 +755,7 @@ mod tests {
             borrower.lifecycle.state.lock().unwrap().sidecar,
             Sidecar::Idle
         ));
-        assert!(ready(&health_client().unwrap(), &base).await);
+        assert_eq!(ready(port).await, Probe::Ready);
         owner.shutdown();
         assert_exited(&owner, 0);
     }
@@ -585,7 +793,7 @@ mod tests {
             .unwrap_err();
         assert!(bound.is_file(), "the candidate should have bound the port");
         assert!(failure.contains("等待中继监听确认失败"), "{failure}");
-        assert!(started.elapsed() < STARTUP_TIMEOUT);
+        assert!(started.elapsed() < STARTUP_TIMEOUT + HEALTH_CONNECT_TIMEOUT * 2);
         assert!(matches!(
             starter.lifecycle.state.lock().unwrap().sidecar,
             Sidecar::Idle
@@ -621,9 +829,7 @@ mod tests {
         }
         wait_for_exit(&starter);
         assert_exited(&starter, 23);
-        let client = health_client().unwrap();
-        let base = format!("http://127.0.0.1:{port}");
-        assert!(!ready(&client, &base).await);
+        assert_eq!(ready(port).await, Probe::NoListener);
         starter.ensure(port, test_relay_command).await.unwrap();
         starter.shutdown();
         assert_exited(&starter, 0);

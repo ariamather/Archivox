@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { SceneHistory } from "../../packages/core/src/index.ts";
 import { encodeProjectFile } from "../../packages/project-file/src/index.ts";
-import { authorizeWorkspace, button, expect, exportSnapshot, saved, withStudioBrowser } from "./browser-harness.mjs";
+import { localWorkspace, button, expect, exportSnapshot, saved, withStudioBrowser } from "./browser-harness.mjs";
 
 const title = "漫游、导览与红石验收";
 const p = (x, y, z) => ({ x, y, z });
@@ -46,7 +46,7 @@ await withStudioBrowser(async (browser, base) => {
     });
     await button(page, "作为独立副本打开").click();
     await expect(page.getByRole("heading", { name: title, exact: true })).toBeVisible();
-    const mcp = await authorizeWorkspace(page, base, title);
+    const mcp = await localWorkspace(page, base, title);
     const actions = (await mcp.read("domain_describe", { domain: "navigation" })).items.map(item => item.action);
     for (const name of ["set_spawn", "walk", "set_tour", "tour", "check_tour", "play_tour"]) assert(actions.includes(name));
     assert.equal((await mcp.read("domain_call", { domain: "navigation", action: "tour", args: {  } })).stops, null);
@@ -159,11 +159,11 @@ await withStudioBrowser(async (browser, base) => {
 
     await page.reload();
     await expect(page.getByRole("heading", { name: title, exact: true })).toBeVisible();
-    const reopened = await authorizeWorkspace(page, base, title);
+    const reopened = await localWorkspace(page, base, title);
     assert.deepEqual((await reopened.read("domain_call", { domain: "navigation", action: "tour", args: {  } })).stops, normalizedStops);
     assert.deepEqual((await reopened.read("domain_call", { domain: "navigation", action: "walk", args: { opId: crypto.randomUUID(), guards: (await reopened.read("scene_context")).guards } })).spawn, spawn);
     assert.deepEqual(await exportSnapshot(page), sample.snapshot);
-    console.log("Chrome OAuth MCP: spawn and return, walk collision, authored and automatic tour, 1080p MP4, redstone timer and component linkage, unchanged snapshot and reload.");
+    console.log("Chrome local MCP: spawn and return, walk collision, authored and automatic tour, 1080p MP4, redstone timer and component linkage, unchanged snapshot and reload.");
   } finally { await context.close(); }
 });
 

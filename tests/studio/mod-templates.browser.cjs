@@ -3,7 +3,7 @@ const { execFileSync } = require("node:child_process");
 const { randomUUID } = require("node:crypto");
 const { mkdir, writeFile } = require("node:fs/promises");
 const { join, resolve } = require("node:path");
-const { authorizeInBrowser, jsonPost } = require("../agent/mcp-browser.cjs");
+const { jsonPost } = require("../agent/mcp-browser.cjs");
 const playwrightPath = process.env.PLAYWRIGHT_PATH ?? "playwright";
 const { chromium } = require(playwrightPath);
 const { expect } = require(playwrightPath + "/test");
@@ -113,17 +113,14 @@ async function run(browser, studioUrl, relay, fixture, vanillaJar, out) {
     await expect(slot("bottom_northwest")).toHaveAttribute("data-enabled","true");
     console.log("Chrome manual panel, step and two-octant material pixels/rotation/undo passed.");
 
-    await button(studio, "改用 OAuth 配对码").click();
-    const pairing = studio.getByLabel("配对码", { exact: true });
-    await expect(pairing).toHaveText(/^[0-9A-F]{5}-[0-9A-F]{5}$/);
-    const token = await authorizeInBrowser(context, await pairing.textContent(), projectTitle, relay);
-    await expect(studio.getByText("已连接此工程")).toBeVisible();
+    const { localWorkspace } = await import("../agent/browser-harness.mjs");
+    await localWorkspace(studio, relay, projectTitle);
     async function call(name, args = {}, expectedError = false) {
       const method = "tools/call";
       const response = await jsonPost("/mcp", {
         jsonrpc: "2.0", id: randomUUID(), method,
         params: { name, arguments: args, _meta: { "io.modelcontextprotocol/protocolVersion": modern } },
-      }, { Authorization: `Bearer ${token}`, "Mcp-Protocol-Version": modern, "Mcp-Method": method, "Mcp-Name": name }, relay);
+      }, { "Mcp-Protocol-Version": modern, "Mcp-Method": method, "Mcp-Name": name }, relay);
       assert.equal(response.status, 200);
       const rpc = await response.json();
       assert.ok(rpc.result, JSON.stringify(rpc.error));

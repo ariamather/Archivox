@@ -560,6 +560,6 @@ await withStudioBrowser(async (browser, base) => {
   }
   await assertDistinctProjection(browser, base);
   await timePopulatedCut(browser, base);
-});
+}, { hostedOAuth: true });
 
 await writeVerifyMarker(import.meta.url);

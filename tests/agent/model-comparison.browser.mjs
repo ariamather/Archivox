@@ -14,7 +14,7 @@ import { pipeline } from "node:stream/promises";
 import { houseTask, matchingHouseCells } from "./house-provider.browser.mjs";
 import { SceneHistory } from "../../packages/core/src/index.ts";
 import { authoredShellGraph } from "../studio/workflow-semantic-fixtures.mjs";
-import { authorizeWorkspace, button, expect, exportSnapshot, openWorkflow, saved, withStudioBrowser } from "./browser-harness.mjs";
+import { localWorkspace, button, expect, exportSnapshot, openWorkflow, saved, withStudioBrowser } from "./browser-harness.mjs";
 import { writeVerifyMarker } from "../verify-marker.mjs";
 
 const [arm, scenario, roofFile] = process.argv.slice(2);
@@ -117,7 +117,7 @@ await withStudioBrowser(async (browser, base) => {
   const verdicts = [];
   let workspace;
   if (scenario === "workflow") {
-    workspace = await authorizeWorkspace(page, base, title);
+    workspace = await localWorkspace(page, base, title);
     await openWorkflow(workspace, authoredShellGraph({ roles: true }), { humanApproval: true });
   }
   const pending = [];
@@ -192,16 +192,14 @@ await withStudioBrowser(async (browser, base) => {
     }
     await Promise.all(pending);
   } else {
-    workspace ??= await authorizeWorkspace(page, base, title);
-    const { token } = workspace;
+    workspace ??= await localWorkspace(page, base, title);
     const root = await mkdtemp(join(tmpdir(), "archivox-local-claude-"));
     const gateway = local ? undefined : await startMessagesGateway();
     try {
       const configDir = join(root, "claude");
       await mkdir(configDir);
       const config = join(root, "mcp.json");
-      await writeFile(config, JSON.stringify({ mcpServers: { archivox: { type: "http", url: base + "/mcp",
-        headers: { Authorization: "Bearer " + token } } } }), { mode: 0o600 });
+      await writeFile(config, JSON.stringify({ mcpServers: { archivox: { type: "http", url: base + "/mcp" } } }), { mode: 0o600 });
       const env = { PATH: process.env.PATH, CLAUDE_CONFIG_DIR: configDir, ANTHROPIC_BASE_URL: gateway?.origin || endpoint.origin,
         ANTHROPIC_API_KEY: gateway?.password || "local-benchmark-placeholder", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
         DISABLE_NON_ESSENTIAL_MODEL_CALLS: "1", ENABLE_TOOL_SEARCH: "false", NO_PROXY: "127.0.0.1,localhost" };
@@ -265,8 +263,8 @@ await withStudioBrowser(async (browser, base) => {
     stats.correct = blocks.length === 168 && stats.matchedCells === 245;
   } else {
     if (!workspace) {
-      await button(page, "本地 MCP").click();
-      workspace = await authorizeWorkspace(page, base, title);
+      await button(page, "MCP").click();
+      workspace = await localWorkspace(page, base, title);
     }
     const { run, status } = await workspace.read("domain_call", { domain: "workflow", action: "get", args: {  } });
     stats.finalNode = run?.currentInstance ?? null;

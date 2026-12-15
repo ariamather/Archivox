@@ -19,6 +19,9 @@ export function workflowActions(client) {
 
 export async function startPlot(page, base, title) {
   const client = await authorizeWorkspace(page, base, title);
+  const scene = await client.read("scene_state");
+  const projectId = await page.evaluate(() => localStorage.getItem("voxel:last-project"));
+  assert.deepEqual([scene.projectId, scene.name], [projectId, title]);
   const actions = workflowActions(client);
   await openWorkflow(client, plannedWholeGraph(), { humanApproval: true });
   const { run } = await actions.get();

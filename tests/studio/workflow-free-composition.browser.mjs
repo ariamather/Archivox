@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { createTemplateGraph } from "../../packages/core/src/workflowTemplates.ts";
 import { plannedWholeGraph } from "../../packages/core/test/fixtures/workflow-graphs.ts";
 import { SceneHistory } from "../../packages/core/src/index.ts";
-import { authorizeWorkspace, button, expect, exportSnapshot, saved, withStudioBrowser } from "../agent/browser-harness.mjs";
+import { localWorkspace, button, expect, exportSnapshot, saved, withStudioBrowser } from "../agent/browser-harness.mjs";
 import { writeVerifyMarker } from "../verify-marker.mjs";
 
 const packagedOnly = process.argv.includes("--dist");
@@ -27,7 +27,7 @@ async function buildFreePlot(browser, base) {
   await page.getByRole("dialog").getByRole("textbox", { name: "名称" }).fill(title);
   await button(page, "创建工程").click();
   await saved(page);
-  const client = await authorizeWorkspace(page, base, title);
+  const client = await localWorkspace(page, base, title);
   async function guards() {
     return (await client.read("scene_state")).guards;
   }
@@ -114,7 +114,7 @@ async function buildImplicitPlot(browser, base) {
   await page.getByRole("dialog").getByRole("textbox", { name: "名称" }).fill(title);
   await button(page, "创建工程").click();
   await saved(page);
-  const client = await authorizeWorkspace(page, base, title);
+  const client = await localWorkspace(page, base, title);
   const call = (action, args) => client.read("domain_call", { domain: "workflow", action, args });
   const state = () => client.read("scene_state");
   const graph = structuredClone(createTemplateGraph("whole_build"));

@@ -10,7 +10,7 @@ import { resolveInvocation, wireCall } from "../../apps/relay/catalog.mjs";
 import { plannedWholeGraph } from "../../packages/core/test/fixtures/workflow-graphs.ts";
 import { createTemplateGraph, firstClassWorkflowTemplates } from "../../packages/core/src/workflowTemplates.ts";
 import { readProgramCapabilities } from "../../packages/workflow-kernel/src/programCapabilities.ts";
-import { closeTestRelay, startTestRelay } from "../support/test-host.mjs";
+import { closeTestRelay, startTestRelay, startTestWebRelay } from "../support/test-host.mjs";
 
 const origin = "http://127.0.0.1:4175";
 const redirect = "http://127.0.0.1:9987/callback";
@@ -28,7 +28,7 @@ const project = { guards: { projectId: "project", revision: 0, contextRevision: 
 const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aN/oAAAAASUVORK5CYII=";
 
 async function setup(t) {
-  const relay = await startTestRelay();
+  const relay = await startTestWebRelay({ hostedOAuth: true });
   t.after(() => closeTestRelay(relay));
   return relay.base;
 }
@@ -55,8 +55,9 @@ function rpc(base, resource, token, method, params = {}, modern = false) {
 async function connect(base) {
   const path = "/mcp";
   const lease = randomUUID();
-  const studio = (route, args) => post(base + "/studio/" + route, { lease, ...args }, { Origin: origin });
-  const pairing = (await (await studio("connect", { sessionId: randomUUID(), projectId: randomUUID(), projectTitle: "OAuth workflow" })).json()).code;
+  const studio = (route, args) => post(base + "/studio/" + route, { lease, ...args }, { Origin: base });
+  const pairing = (await (await studio("connect", { protocol: 2, expectedMode: "oauth",
+    sessionId: randomUUID(), projectId: randomUUID(), projectTitle: "OAuth workflow" })).json()).code;
   const reject = await rpc(base, path, undefined, "initialize", { capabilities: capability });
   assert.equal(reject.status, 401);
   const [, metadataURL] = reject.headers.get("WWW-Authenticate").match(/resource_metadata="([^"]+)"/);
@@ -99,6 +100,41 @@ async function connect(base) {
     },
   };
 }
+
+test("local MCP serves the same catalog and dispatches on both wires without Authorization", async t => {
+  const relay = await startTestRelay();
+  t.after(() => closeTestRelay(relay));
+  const { base } = relay;
+  const lease = randomUUID();
+  const studio = (route, args) => post(base + "/studio/" + route, { lease, ...args }, { Origin: origin });
+  const invoke = (method, params, modern) => rpc(base, "/mcp", undefined, method, params, modern);
+  for (const modern of [false, true]) {
+    const response = await invoke("tools/list", {}, modern);
+    assert.equal(response.status, 200);
+    const { result } = await response.json();
+    const serialized = JSON.stringify(result);
+    assert.deepEqual({ bytes: Buffer.byteLength(serialized), sha256: createHash("sha256").update(serialized).digest("hex") },
+      modern ? modernToolsList : legacyToolsList);
+    const domains = await invoke("tools/call", { name: "domain_describe" }, modern);
+    assert.equal((await domains.json()).result.structuredContent.items.length, 9);
+  }
+  const connected = await studio("connect", { protocol: 2, expectedMode: "local", sessionId: randomUUID(),
+    projectId: "local-workflow", projectTitle: "Local workflow" });
+  assert.equal(connected.status, 201);
+  for (const modern of [false, true]) {
+    const pending = invoke("tools/call", { name: "scene_state" }, modern);
+    let call;
+    do {
+      const response = await studio("poll");
+      assert.equal(response.status, 200);
+      ({ call } = await response.json());
+    } while (!call);
+    assert.equal(call.name, "scene_state");
+    const result = { projectId: "local-workflow" };
+    assert.equal((await studio("result", { id: call.id, result })).status, 204);
+    assert.deepEqual((await (await pending).json()).result.structuredContent, result);
+  }
+});
 
 test("the same OAuth grant exposes all domains on both MCP wire versions", async t => {
   const base = await setup(t);

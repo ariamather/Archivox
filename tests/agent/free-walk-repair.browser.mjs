@@ -9,7 +9,7 @@ import { parseArgs } from "node:util";
 import { createInterface } from "node:readline";
 import { SceneHistory } from "../../packages/core/src/index.ts";
 import { vanillaUrl } from "../../apps/studio/src/resourceLibrary.ts";
-import { authorizeWorkspace, button, composePlannedWhole, expect, exportSnapshot, saved, withStudioBrowser } from "./browser-harness.mjs";
+import { localWorkspace, button, composePlannedWhole, expect, exportSnapshot, saved, withStudioBrowser } from "./browser-harness.mjs";
 import { budget, startProvider } from "./free-walk-provider.mjs";
 import { trackCase, scoreRepair } from "./free-walk-score.mjs";
 import { blockedJobs, delivery, fingerprints, graph, plan, prompt, sha } from "./free-walk-workshop.mjs";
@@ -62,7 +62,7 @@ async function createCase(page, base, title, resources) {
   await page.getByLabel("选择模组 JAR").setInputFiles(resources.createFile);
   await expect(library.locator(".mod-catalog-file")).toContainText(basename(resources.createFile), { timeout: 45_000 });
   await button(page.getByRole("navigation", { name: "工作室导航" }), "建筑").click();
-  const client = await authorizeWorkspace(page, base, title);
+  const client = await localWorkspace(page, base, title);
   assert.equal((await client.read("domain_call", { domain: "materials", action: "search", args: { query: "create:copycat_panel", limit: 1 } })).blocks[0].id, "create:copycat_panel");
   return client;
 }
@@ -82,13 +82,12 @@ async function seedBlocked(page, client) {
   await execute("build.whole", { jobs: blockedJobs });
 }
 
-async function driveClaude({ base, client, provider, task, stats, logTool, signal }) {
+async function driveClaude({ base, provider, task, stats, logTool, signal }) {
   const root = await mkdtemp(join(tmpdir(), "archivox-walk-claude-"));
   try {
     const config = join(root, "mcp.json"), configDir = join(root, "claude");
     await mkdir(configDir);
-    await writeFile(config, JSON.stringify({ mcpServers: { archivox: { type: "http", url: base + "/mcp",
-      headers: { Authorization: "Bearer " + client.token } } } }), { mode: 0o600 });
+    await writeFile(config, JSON.stringify({ mcpServers: { archivox: { type: "http", url: base + "/mcp" } } }), { mode: 0o600 });
     const env = { PATH: process.env.PATH, HOME: root, TMPDIR: root, CLAUDE_CONFIG_DIR: configDir,
       ANTHROPIC_BASE_URL: provider.origin, ANTHROPIC_API_KEY: provider.password, NO_PROXY: "127.0.0.1,localhost",
       CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1", DISABLE_NON_ESSENTIAL_MODEL_CALLS: "1", ENABLE_TOOL_SEARCH: "false" };
@@ -165,7 +164,7 @@ async function runCase(browser, base, resources, options, stats) {
     }
     const drive = async () => {
       signal.throwIfAborted();
-      if (stats.arm === "claude") return driveClaude({ base, client, provider, task, stats, logTool, signal });
+      if (stats.arm === "claude") return driveClaude({ base, provider, task, stats, logTool, signal });
       await button(page, "模型 API").click();
       await page.getByRole("textbox", { name: "建筑任务", exact: true }).fill(task);
       const advance = button(page, "用模型推进工作流");
@@ -209,7 +208,7 @@ async function runCase(browser, base, resources, options, stats) {
       shellLock: scene.workflowState().shellLock,
       keptLintel: scene.blockAt({ x: 1, y: 1, z: 4 })?.state ?? null,
       atticCell: scene.blockAt({ x: 4, y: 4, z: 9 })?.state ?? null };
-    const fresh = await authorizeWorkspace(page, base, title);
+    const fresh = await localWorkspace(page, base, title);
     const assessment = await fresh.read("domain_call", { domain: "workflow", action: "get", args: { assessment: { entry: delivery.entry, targets: delivery.targets } } });
     stats.durable.report = assessment.report;
     stats.durable.resourceFingerprint = assessment.resourceFingerprint;

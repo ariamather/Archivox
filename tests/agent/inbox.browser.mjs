@@ -289,6 +289,6 @@ await withStudioBrowser(async (browser, base) => {
   await session.close();
   await verifyOwnerIsolation(browser, base);
   console.log("Two OAuth owners isolated matching operation IDs, previews, and receipts. Relay handoff kept its owner across both project switches.");
-});
+}, { hostedOAuth: true });
 
 await writeVerifyMarker(import.meta.url);

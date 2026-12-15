@@ -9,7 +9,8 @@ import type { BuildContext } from "../../buildContext.ts";
 import type { BuildRequest } from "../../buildRequests.ts";
 import type { CaptureGuard, PreparedPng } from "../../agentCapture.ts";
 import type { AgentReceipt } from "../../storage.ts";
-import type { AgentRelayAuthMode, AgentRelayDispatch, AgentRelayStatus } from "../../agentRelay.ts";
+import type { AgentRelayDispatch, AgentRelayStatus, RelayClose, RelayOccupancy } from "../../agentRelay.ts";
+import type { RelayMode } from "../../agentRelayEndpoint.ts";
 import type { ProviderConfig, ProviderDraft } from "../../agentProvider.ts";
 import type { WorkflowSeed } from "../../workflowBoardModel.ts";
 import type { RegisterWorkflowInput } from "../../workflowAdvance.ts";
@@ -51,12 +52,27 @@ export type RouteTools = {
 };
 
 export type PairedRelay = { id: string; controller: AbortController; status: AgentRelayStatus;
-  authMode: AgentRelayAuthMode; close: () => Promise<boolean>;
-  binding: { session: string; projectId: string };
+  mode: RelayMode; mountId?: string; close: RelayClose;
+  binding: { session: string; projectId: string; projectTitle: string };
   send: AgentRelayDispatch; notify: (status: AgentRelayStatus) => void };
+type LocalRelayPreference = "enabled" | "paused" | "resume-required";
+type RelayOccupancyState =
+  | { state: "waiting"; recheck: RelayOccupancy }
+  | { state: "rechecking"; connection: PairedRelay }
+  | { state: "conflict" };
+
 export type RelayHandoff = {
-  current: { target: string; connection: PairedRelay } | null;
-  pendingClose?: PairedRelay["close"];
+  current: { target: string; connection: PairedRelay; adoptedSession?: string } | null;
+  active?: PairedRelay;
+  ensure?: Promise<unknown>;
+  localPreference?: LocalRelayPreference;
+  onPreferenceChange?: () => void;
+  epoch?: number;
+  mode?: RelayMode;
+  cancel?: () => void;
+  pendingClose?: { close: PairedRelay["close"]; attempt: Promise<boolean>; mode: RelayMode };
+  occupancy?: RelayOccupancyState;
+  storageFailed?: boolean;
 };
 
 
@@ -79,7 +95,7 @@ export type AgentConnectionsProps = {
   };
 };
 export type Review = { settings: ProviderConfig; task: string; requestId?: string; allowBuildingView: boolean; projectId: string; contextRevision: number; generation: number; changed: number };
-export type Preview = { scopeKey: string; owner: string; previewId: string; authority: AgentAuthority; commitId: string; selectionBound: boolean } & (
+export type Preview = { scopeKey: string; owner: string; connection?: PairedRelay; previewId: string; authority: AgentAuthority; commitId: string; selectionBound: boolean } & (
   { kind: "material"; diff: MaterialReplacementDiff } |
   { kind: "template"; diff: TemplateEditDiff } |
   { kind: "build"; diff: BuildEditDiff; review?: Review }
@@ -119,6 +135,8 @@ export type CallIntent =
 export type ToolCall = {
   owner: string;
   local: boolean;
+  connection?: PairedRelay;
+  operationWindowId: string;
   session: string;
   signal?: AbortSignal;
   intent: CallIntent;

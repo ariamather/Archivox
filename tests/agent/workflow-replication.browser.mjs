@@ -11,7 +11,7 @@ import {
   referenceBytes, size,
 } from "../../packages/core/test/fixtures/workflow-replication/replay.ts";
 import { decodeProjectFile, encodeProjectFile } from "../../packages/project-file/src/index.ts";
-import { authorizeWorkspace, button, openWorkflow, expect, saved, withStudioBrowser } from "./browser-harness.mjs";
+import { localWorkspace, button, openWorkflow, expect, saved, withStudioBrowser } from "./browser-harness.mjs";
 
 const hallRoof = "hall-arcade-roof";
 const hallPosts = "hall-posts";
@@ -149,7 +149,7 @@ async function exportProject(page) {
 
 async function openFixture(browser, base, fixture) {
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
-  // Keep the acceptance offline apart from the local Studio/relay and OAuth callback.
+  // Keep the acceptance offline apart from the local Studio and Relay.
   await context.route(/^https?:\/\/(?!127\.0\.0\.1:)/, route => route.abort());
   const page = await context.newPage();
   page.setDefaultTimeout(15_000);
@@ -164,7 +164,7 @@ async function openFixture(browser, base, fixture) {
   await button(page, "作为独立副本打开").click();
   await expect(page.getByRole("heading", { name: fixture.title, exact: true })).toBeVisible();
   await saved(page);
-  let client = await authorizeWorkspace(page, base, fixture.title);
+  let client = await localWorkspace(page, base, fixture.title);
   const tools = (await client.rpc("tools/list", {})).tools.map(tool => tool.name);
   assert.ok(tools.includes("domain_call"));
   assert.ok((await client.read("domain_describe", { domain: "workflow" })).items.some(item => item.action === "attach_reference"));
@@ -291,7 +291,7 @@ async function openFixture(browser, base, fixture) {
     async reload() {
       await page.reload();
       await saved(page);
-      client = await authorizeWorkspace(page, base, fixture.title);
+      client = await localWorkspace(page, base, fixture.title);
       await openBoard();
     },
   };

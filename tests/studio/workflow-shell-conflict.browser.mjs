@@ -3,7 +3,7 @@ import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import { createTemplateGraph, plannedImportedGraph } from "./workflow-semantic-fixtures.mjs";
 import { newWorkflowRun } from "../../apps/studio/src/workflowRunState.ts";
-import { authorizeWorkspace, button, expect, openWorkflow, saved, withStudioBrowser } from "../agent/browser-harness.mjs";
+import { localWorkspace, button, expect, openWorkflow, saved, withStudioBrowser } from "../agent/browser-harness.mjs";
 import { startTestVite, viteFsUrl } from "../support/test-host.mjs";
 import { writeVerifyMarker } from "../verify-marker.mjs";
 
@@ -316,8 +316,8 @@ if (!process.argv.includes("--source")) {
 async function connectWorkspace(page, base, title) {
   const agent = page.getByRole("complementary", { name: "建筑 Agent" });
   if (!await agent.isVisible()) await button(page, "Agent").click();
-  if (!await button(agent, "改用 OAuth 配对码").isVisible()) await button(agent, "本地 MCP").click();
-  const client = await authorizeWorkspace(page, base, title);
+  if (!await agent.getByText("本机 MCP 已就绪", { exact: true }).isVisible()) await button(agent, "MCP").click();
+  const client = await localWorkspace(page, base, title);
   await button(page, "Agent").click();
   return client;
 }

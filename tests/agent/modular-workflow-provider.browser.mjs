@@ -5,7 +5,7 @@ import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { createServer } from "node:http";
 import { SceneHistory } from "../../packages/core/src/index.ts";
-import { authorizeWorkspace, button, composePlannedWhole, openWorkflow, expect, exportSnapshot, saved, withStudioBrowser } from "./browser-harness.mjs";
+import { authorizeWorkspace, button, captureTestClipboard, composePlannedWhole, openWorkflow, expect, exportSnapshot, saved, withStudioBrowser } from "./browser-harness.mjs";
 
 await withStudioBrowser(async (browser, base) => {
   const log = [];
@@ -109,23 +109,30 @@ await withStudioBrowser(async (browser, base) => {
     await expect(connection.locator("code.relay-address")).toHaveCount(1);
     await expect(connection.locator("code.relay-address")).toHaveText(base + "/mcp");
     await expect(connection.getByText("进阶接入地址")).toHaveCount(0);
-    await page.context().grantPermissions(["clipboard-read", "clipboard-write"], { origin: base });
+    await captureTestClipboard(page);
     await button(connection, "生成配对码").click();
-    await expect(connection.getByLabel("配对码", { exact: true })).toHaveText(/^[0-9A-F]{5}-[0-9A-F]{5}$/);
-    const handoff = await page.evaluate(() => navigator.clipboard.readText());
-    for (const part of ["OAuth", "短码", "核对工程名称与权限", "scene_state", "domain_describe", "domain_call"]) assert.ok(handoff.includes(part));
-    assert.deepEqual(handoff.match(/https?:\/\/[^\s。]+/g), [base + "/mcp"]);
-    await page.evaluate(() => {
-      Object.defineProperty(navigator.clipboard, "writeText", {
-        configurable: true, value: async () => { throw new DOMException("Clipboard access denied", "NotAllowedError"); },
-      });
-    });
+    const pairing = connection.getByLabel("配对码", { exact: true });
+    await expect(pairing).toHaveText(/^[0-9A-F]{5}-[0-9A-F]{5}$/);
+    assert.equal(await page.evaluate(() => window.testClipboard.writes), 0);
+    await button(connection, "复制接入提示语").click();
+    await expect.poll(() => page.evaluate(() => window.testClipboard.writes)).toBe(1);
+    const handoff = await page.evaluate(() => window.testClipboard.text);
+    for (const part of ["Streamable HTTP MCP", "Studio 显示的配对码", "核对工程和权限", "scene_state",
+      "Antigravity", "serverUrl", "移除旧静态 Authorization", "Authenticate"]) {
+      assert.ok(handoff.includes(part), `OAuth handoff should include ${part}`);
+    }
+    const urls = handoff.match(/https?:\/\/[^\s。]+/g) ?? [];
+    assert.equal(urls.length, 1);
+    assert.ok(urls[0] === base + "/mcp", "OAuth handoff uses the panel URL");
+    assert.equal(handoff.includes(await pairing.textContent()), false, "OAuth handoff keeps the pairing code private");
+    assert.equal(/oauth-callback|\/oauth\/callback|\blease\b|\bBearer\s+\S/i.test(handoff), false);
+    await page.evaluate(() => { window.testClipboard.deny = true; });
     await button(connection, "复制接入提示语").click();
     const manual = connection.getByRole("textbox", { name: "接入提示语" });
-    await expect(manual).toHaveValue(handoff);
+    await expect.poll(async () => (await manual.inputValue()) === handoff).toBe(true);
     await manual.focus();
-    assert.equal(await manual.evaluate(input => input.value.slice(input.selectionStart, input.selectionEnd)), handoff);
-    await page.evaluate(() => { delete navigator.clipboard.writeText; });
+    assert.ok((await manual.evaluate(input => input.value.slice(input.selectionStart, input.selectionEnd))) === handoff);
+    await page.evaluate(() => { window.testClipboard.deny = false; });
     await button(connection, "断开连接").click();
     const client = await authorizeWorkspace(page, base, "内置模型工作流验收");
     await openWorkflow(client, authoredShellGraph({ roles: true }), { humanApproval: true });
@@ -194,7 +201,7 @@ await withStudioBrowser(async (browser, base) => {
     assert.equal(failure, undefined);
     console.log("Whole-build provider run paused for plot approval and committed the reviewed wall.");
 
-    await button(page, "本地 MCP").click();
+    await button(page, "MCP").click();
     const live = await authorizeWorkspace(page, base, "模型地块起步");
     const request = page.getByRole("textbox", { name: "给 Agent 的协作请求" });
     await request.fill("复核墙体，替换一个方块。");
@@ -267,6 +274,6 @@ await withStudioBrowser(async (browser, base) => {
     console.log("The board stopped for missing code and resumed with the submitted form input.");
   } catch (error) { throw failure ?? error; }
   finally { endpoint.closeAllConnections(); await new Promise(resolve => endpoint.close(resolve)); }
-});
+}, { hostedOAuth: true });
 
 await import("./semantic-workflow-provider.browser.mjs");

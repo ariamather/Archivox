@@ -1,4 +1,4 @@
-# Archivox 2.0.1
+# Archivox 2.0.2
 
 **一句话，建造你自己的奇观建筑。**
 
@@ -18,9 +18,9 @@
 
 | 平台 | 发行包 | 说明 |
 | --- | --- | --- |
-| **macOS（Apple Silicon）** | `Archivox_2.0.1_aarch64.dmg` | 先确认下载来源可信，并对照 `SHA256SUMS` 核验磁盘映像的 SHA-256。校验不符或系统提示「已损坏」时请停止安装。校验通过后挂载映像，将应用拖入「应用程序」。本版未经 Apple 公证，如提示无法验证开发者，请参阅 [Apple 官方安全打开指南](https://support.apple.com/en-us/102445)。 |
-| **Windows（x64 安装版）** | `Archivox_2.0.1_x64-setup.exe` | 运行安装程序即可；如 SmartScreen 提示未知发布者，核对 `SHA256SUMS` 后点击「仍要运行」。 |
-| **Windows（x64 便携版）** | `Archivox_2.0.1_x64-portable.zip` | 免安装解压即用，核对 `SHA256SUMS` 后运行目录内程序即可。 |
+| **macOS（Apple Silicon）** | `Archivox_2.0.2_aarch64.dmg` | 先确认下载来源可信，并对照 `SHA256SUMS` 核验磁盘映像的 SHA-256。校验不符或系统提示「已损坏」时请停止安装。校验通过后挂载映像，将应用拖入「应用程序」。本版未经 Apple 公证，如提示无法验证开发者，请参阅 [Apple 官方安全打开指南](https://support.apple.com/en-us/102445)。 |
+| **Windows（x64 安装版）** | `Archivox_2.0.2_x64-setup.exe` | 运行安装程序即可；如 SmartScreen 提示未知发布者，核对 `SHA256SUMS` 后点击「仍要运行」。 |
+| **Windows（x64 便携版）** | `Archivox_2.0.2_x64-portable.zip` | 免安装解压即用，核对 `SHA256SUMS` 后运行目录内程序即可。 |
 | **Web 版（自托管）** | `candidate-web.zip` | 解压后静态部署或本地 HTTP 服务打开；桌面端内置本地 MCP 中继，推荐优先使用桌面客户端。 |
 
 ---
@@ -47,12 +47,13 @@
 
 > [观看 1 分钟上手教程（工业蒸汽电厂示例 · 62 秒）](assets/archivox-tutorial.mp4) · [下载教程电厂工程 (power-plant.voxelproj)](examples/power-plant.voxelproj)
 
-1. 打开对应平台的 Archivox 桌面客户端。可以先用自带的起始工程，也可以在「导入」中打开上面的示例 `.voxelproj` 或自己的 `.schem`。
-2. 在右侧 **Agent → 本地 MCP** 点击「**授权 4 小时并复制**」。桌面端会自动启动本机 MCP 中继，并将 `/mcp` 地址、临时 Bearer 凭据和接入提示语复制到剪贴板；粘贴给你信任的 Agent 客户端（如 Claude Code、Codex、Cursor 等），并在 5 分钟内完成首次连接。
-   - **首次接入提示**：直接贴入链接码时，Agent 通常会提示当前会话无法热加载新服务——直接让 AI 帮你把 MCP 服务写入当前的配置文件，按提示重启客户端后即可连通，之后用自然语言对话就能建造。
-   - 若客户端不支持自定义 Header，可点击「**改用 OAuth 配对码**」，在客户端授权页输入短码并核对工程名称与权限。
-   - 授权从签发起固定 4 小时有效；在工作台点击「断开」或关闭窗口后凭据会立即失效。
-3. 如客户端需手动添加 MCP 服务，传输类型选择 **Streamable HTTP**，填入面板显示的本地 `/mcp` 地址。连接后先让 Agent 读出工程名称、尺寸和方块数。
+1. 打开对应平台的 Archivox 桌面客户端。可以先用自带的起始工程，也可以在「导入」中打开上面的示例 `.voxelproj` 或自己的 `.schem`。启动后桌面端会自动拉起本机 MCP 中继并挂载当前工程，在右侧 **Agent → 本地 MCP** 可看到「**本机 MCP 已就绪**」与地址 `http://127.0.0.1:4189/mcp`。
+2. 在你的 Agent 客户端添加 **Streamable HTTP** 类型的 MCP 服务，**只需填写纯地址**（本机默认免鉴权、无需临时 Token 或 OAuth 配对码；从旧版升级请移除旧的 `Authorization` 请求头）：
+   - **Codex CLI**：运行 `codex mcp add archivox --url http://127.0.0.1:4189/mcp`（或点击面板中的「**复制地址**」写入配置）。
+   - **Claude Code / Cursor / Antigravity 等**：在 MCP 设置中添加 Streamable HTTP 服务，URL 填 `http://127.0.0.1:4189/mcp` 即可。
+   - 重启 Archivox 桌面端、切换工程或恢复窗口后会自动重新挂载，无需重复复制配置；不需要外部访问时可随时在面板点击「**暂停本地 MCP**」（再点「**恢复本地 MCP**」重新开放）。
+   - *说明：本地 MCP 仅限受信任的本机环境使用；若将 Web 版部署到公网 HTTPS（配置 `VOXEL_PUBLIC_ORIGIN`），则仍自动启用 OAuth 授权与确认流程。*
+3. 连接后先让 Agent 调用 `scene_state` 读出当前工程名称、尺寸和方块数，确认链路连通。
 4. 在工作台框选一面墙，点击「锁定选区为写入范围」，然后发出委托。看到预览后再决定是否应用，已提交的改动均可在工程历史中随时撤销。
 
 > 只修改我选中的这面墙。请先看正面，在墙中央预览一扇两格高的窗，告诉我会改动多少格。等我确认后再提交。

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { test } from "node:test";
 import { authorizeInBrowser, jsonPost } from "../agent/mcp-browser.cjs";
-import { closeTestRelay, startTestRelay } from "../support/test-host.mjs";
+import { closeTestRelay, startTestWebRelay } from "../support/test-host.mjs";
 import { openPage, sandbox } from "./workflow-service-harness.mjs";
 
 async function readyRooms(page) {
@@ -203,12 +203,12 @@ for (const compact of [false, true]) {
 }
 
 async function portalMcp(t, context, page, projectId) {
-  const relay = await startTestRelay();
+  const relay = await startTestWebRelay({ hostedOAuth: true });
   t.after(() => closeTestRelay(relay));
   const lease = randomUUID(), session = randomUUID();
-  const studio = (route, args) => jsonPost("/studio/" + route, { lease, ...args }, { Origin: "http://127.0.0.1:4175" }, relay.base);
+  const studio = (route, args, headers) => jsonPost("/studio/" + route, { lease, ...args }, { Origin: relay.base, ...headers }, relay.base);
   const projectTitle = "Portal diagnostics";
-  const registration = await studio("connect", { projectId, projectTitle, sessionId: session });
+  const registration = await studio("connect", { protocol: 2, expectedMode: "oauth", projectId, projectTitle, sessionId: session });
   assert.equal(registration.status, 201);
   const { code } = await registration.json();
   const token = await authorizeInBrowser(context, code, projectTitle, relay.base);
@@ -234,10 +234,10 @@ async function portalMcp(t, context, page, projectId) {
     assert.deepEqual(call.args, params.arguments);
     const result = await page.evaluate(async ({ owner, session, input }) => {
       const { bindings } = await import("/src/agent/router/bindings.ts");
-      const call = { owner, session, verify: () => ({ model: { buildContext: read() }, runWorkflowTool: invoke }) };
+      const call = { owner, session, operationWindowId: session, verify: () => ({ model: { buildContext: read() }, runWorkflowTool: invoke }) };
       return bindings["workflow.step"]({ call }, input);
     }, { owner, session, input: call.args.args });
-    assert.equal((await studio("result", { id: call.id, result })).status, 204);
+    assert.equal((await studio("result", { id: call.id, result }, { "X-Voxel-Lease": lease, "X-Voxel-Call": call.id })).status, 204);
     const response = await reply;
     assert.equal(response.status, 200);
     return (await response.json()).result;

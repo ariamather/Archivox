@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { authorizeWorkspace, button, expect, saved, withStudioBrowser } from "../agent/browser-harness.mjs";
+import { plannedShellGraph } from "../../packages/core/test/fixtures/workflow-graphs.ts";
+import { localWorkspace, button, expect, openWorkflow, saved, withStudioBrowser } from "../agent/browser-harness.mjs";
 
 await withStudioBrowser(async (browser, base) => {
   const context = await browser.newContext({ viewport: { width: 1500, height: 920 } });
@@ -11,7 +12,7 @@ await withStudioBrowser(async (browser, base) => {
   await page.getByRole("dialog").getByRole("textbox", { name: "名称" }).fill("Saved workflow views");
   await button(page, "创建工程").click();
   await saved(page);
-  const client = await authorizeWorkspace(page, base, "Saved workflow views");
+  const client = await localWorkspace(page, base, "Saved workflow views");
 
   const board = page.getByRole("complementary", { name: "工作流画板" });
   const shellReview = "review.shell", interiorBuild = "build.interior", interiorReview = "review.interior";
@@ -20,11 +21,16 @@ await withStudioBrowser(async (browser, base) => {
   const step = async (id, expected = "succeeded", action = "继续") => {
     await button(stage(id), action).click();
     await status(id, expected);
+    await saved(page);
   };
   async function execute(nodeId, expected, input) {
+    await saved(page);
     const { run } = await client.read("domain_call", { domain: "workflow", action: "get", args: {  } });
     const { projectId, revision, contextRevision } = await client.read("scene_context");
-    const result = await client.read("domain_call", { domain: "workflow", action: "step", args: { guards: { projectId: projectId, revision: revision, contextRevision: contextRevision }, nodeId, action: "execute", input, opId: crypto.randomUUID(), runId: run.runId, expectedRunVersion: run.runVersion } });
+    const result = await client.read("domain_call", { domain: "workflow", action: "step", args: {
+      guards: { projectId, revision, contextRevision }, nodeId, action: "execute", input, compact: false,
+      opId: crypto.randomUUID(), runId: run.runId, expectedRunVersion: run.runVersion,
+    } });
     assert.notEqual(result.run.nodes[nodeId].status, "failed", result.run.nodes[nodeId].error);
     await status(nodeId, expected);
   }
@@ -54,11 +60,9 @@ await withStudioBrowser(async (browser, base) => {
   }));
 
   const launcher = button(page.getByRole("navigation", { name: "工作室导航" }), "工作流画板");
+  await openWorkflow(client, plannedShellGraph(), { humanApproval: true });
   await launcher.click();
-  await button(board.getByRole("group", { name: "选择建造场景" }), "外壳再室内").click();
-  await board.getByRole("checkbox", { name: "开启人工审批" }).check();
-  await button(board, "创建工作流").click();
-  await step("plan.shell", "awaiting_review");
+  await execute("plan.shell", "awaiting_review", {});
   await step("plan.shell", "succeeded", "确认地块规划");
   await execute("build.shell", "succeeded", { jobs: [{ partId: "shell", guideId: "plot",
     code: 'voxel.box(0,0,0,7,0,7,"minecraft:stone"); voxel.box(0,1,7,7,3,7,"minecraft:stone")' }] });

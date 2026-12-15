@@ -5,7 +5,7 @@ import { SceneHistory } from "../../packages/core/src/index.ts";
 import { editTemplateBlock } from "../../packages/mod-resources/src/block-templates.ts";
 import { decodeProjectCommit, planProjectCommit, projectCommitDigest, projectRowsFromSnapshot, projectSideKey, projectSnapshot }
   from "../../apps/studio/src/projectPersistenceProtocol.ts";
-import { authorizeWorkspace, button, expect, saved, withStudioBrowser } from "../agent/browser-harness.mjs";
+import { localWorkspace, button, expect, saved, withStudioBrowser } from "../agent/browser-harness.mjs";
 
 const size = { width: 5, height: 5, length: 5 };
 const origin = { x: 0, y: 0, z: 0 };
@@ -263,7 +263,7 @@ async function editing(browser, base) {
   await button(page, "详情").click();
   await button(page, "详情").click();
   await expect(template.locator("[name=facing]")).toHaveValue("north");
-  const client = await authorizeWorkspace(page, base, older.title);
+  const client = await localWorkspace(page, base, older.title);
 
   const rotate = button(page, "绕 Y 轴顺时针旋转 90 度");
   await page.locator(".coordinate-form [name=x]").fill("1");

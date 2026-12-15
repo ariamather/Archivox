@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { readFile } from "node:fs/promises";
 import { vanillaUrl } from "../../apps/studio/src/resourceLibrary.ts";
-import { authorizeWorkspace, button, expect, saved, withStudioBrowser } from "./browser-harness.mjs";
+import { localWorkspace, button, expect, saved, withStudioBrowser } from "./browser-harness.mjs";
 import { writeVerifyMarker } from "../verify-marker.mjs";
 
 const vanilla = process.env.VANILLA_JAR;
@@ -64,7 +64,7 @@ await withStudioBrowser(async (browser, base) => {
       await expect(panel.locator("[data-block-id]").first()).toHaveAttribute("data-block-id", id);
     }
   }
-  const api = await authorizeWorkspace(first, base, await first.locator("h1").textContent());
+  const api = await localWorkspace(first, base, await first.locator("h1").textContent());
   assert.deepEqual((await api.read("domain_call", { domain: "materials", action: "search", args: { query: "earlier:chair" } })).blocks, []);
   const [authored] = (await api.read("domain_call", { domain: "materials", action: "search", args: { query: "one:trim" } })).blocks;
   assert.equal(authored.writable, true);

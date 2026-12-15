@@ -1,6 +1,5 @@
 import type { WorkflowBoardProps } from "./workflowBoardState.ts";
 import { WorkflowUnlock } from "../WorkflowReplicationWorkbench.tsx";
-import { agentRelayMcpUrl } from "../agentRelay.ts";
 import { errorText } from "../workflowBoardModel.ts";
 import type { WorkflowNodeId, WorkflowNodeState } from "../../../../packages/core/src/workflow.ts";
 import { loneConstructionHint, workflowScenarios, workflowStatusLabels, type WorkflowSceneChoice } from "../workflowBoardModel.ts";
@@ -97,9 +96,7 @@ export function BoardFooter({ runActive, mode, waiting, actions, stage, confirmA
           onClick={() => setConfirmArchive(true)}>归档当前运行</button>)}
         <details className="workflow-connection"><summary>模型与 MCP</summary>
           <div>
-            <p>内置模型使用 Agent 面板中配置的接口。MCP 客户端完成工程配对后，在初始化请求中声明工作流能力。</p>
-            <p>MCP 地址 <code>{agentRelayMcpUrl}</code></p>
-            <code>capabilities.experimental.voxelStudioWorkflow = {"{ version: 1 }"}</code>
+            <p>在 Agent 面板设置模型 API，或在 MCP 页签查看当前工程的接入状态和 <code>/mcp</code> 地址。</p>
           </div>
         </details>
       </div>

@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { createServer } from "node:http";
-import { authorizeWorkspace, button, openWorkflow, expect, saved, withStudioBrowser } from "./browser-harness.mjs";
+import { localWorkspace, button, openWorkflow, expect, saved, withStudioBrowser } from "./browser-harness.mjs";
 
 const goodPlan = { brief: "Build a two-storey brick and oak workshop.", style: "Brick and oak",
   components: ["foundation", "walls", "floors", "roof", "hall", "stairs"], roles: ["@wall", "@floor", "@roof", "@window", "@furniture"] };
@@ -192,7 +192,7 @@ await withStudioBrowser(async (browser, base) => {
     await page.getByRole("dialog").getByRole("textbox", { name: "名称" }).fill("模型工作流验收");
     await button(page, "创建工程").click();
     await saved(page);
-    const client = await authorizeWorkspace(page, base, "模型工作流验收");
+    const client = await localWorkspace(page, base, "模型工作流验收");
     await openWorkflow(client, authoredShellGraph({ roles: true }), { humanApproval: true });
     await button(page, "模型 API").click();
     const region = page.getByRole("region", { name: "实时协作", exact: true });

@@ -2,6 +2,11 @@ import { readFile, readdir } from "node:fs/promises";
 import { extname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { createRelay } from "../relay/server.mjs";
+import { host, mcpPath } from "../relay/deployment.mjs";
+import { createOAuth } from "../relay/oauth.mjs";
+
+export { webOrigin } from "../relay/deployment.mjs";
+const defaultPort = 4194;
 
 const types = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8",
   ".css": "text/css; charset=utf-8", ".woff2": "font/woff2", ".txt": "text/plain; charset=utf-8",
@@ -43,21 +48,15 @@ export async function readStudioBuild(directory) {
   };
 }
 
-export function webOrigin(value, port) {
-  const url = new URL(value ?? `http://127.0.0.1:${port}`);
-  const localHttp = url.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
-  if (url.username || url.password || url.pathname !== "/" || url.search || url.hash || !(url.protocol === "https:" || localHttp)) {
-    throw new Error("VOXEL_PUBLIC_ORIGIN must be a single HTTPS origin, or an HTTP loopback origin for local testing.");
-  }
-  return url.origin;
+export function createWebRelay({ port = defaultPort, publicOrigin, serveUi } = {}) {
+  return createRelay({ port, publicOrigin, serveUi, surface: "web", oauthFactory: createOAuth });
 }
 
 if (import.meta.main ?? (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url)) {
-  const port = Number(process.env.VOXEL_WEB_PORT ?? 4194);
+  const port = Number(process.env.VOXEL_WEB_PORT ?? defaultPort);
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("Invalid VOXEL_WEB_PORT");
-  const publicOrigin = webOrigin(process.env.VOXEL_PUBLIC_ORIGIN, port);
   const serveUi = await readStudioBuild(fileURLToPath(new URL("../studio/dist/", import.meta.url)));
-  const relay = createRelay({ port, publicOrigin, serveUi });
-  relay.server.on("listening", () => console.log(`Archivox at ${publicOrigin}, MCP at ${publicOrigin}/mcp (listening on 127.0.0.1:${port})`));
+  const relay = createWebRelay({ port, publicOrigin: process.env.VOXEL_PUBLIC_ORIGIN, serveUi });
+  relay.server.on("listening", () => console.log(`Archivox at ${relay.base}, MCP at ${relay.base}${mcpPath} (listening on ${host}:${port})`));
   relay.listen();
 }

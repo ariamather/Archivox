@@ -1,6 +1,6 @@
 import { authoredShellGraph, houseExecutionInput } from "./workflow-semantic-fixtures.mjs";
 import assert from "node:assert/strict";
-import { authorizeWorkspace, button, expect, openWorkflow, saved, withStudioBrowser } from "../agent/browser-harness.mjs";
+import { localWorkspace, button, expect, openWorkflow, saved, withStudioBrowser } from "../agent/browser-harness.mjs";
 
 await withStudioBrowser(async (browser, base) => {
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
@@ -14,7 +14,7 @@ await withStudioBrowser(async (browser, base) => {
   await page.getByRole("dialog").getByRole("textbox", { name: "名称" }).fill("外壳重跑验收");
   await button(page, "创建工程").click();
   await saved(page);
-  const client = await authorizeWorkspace(page, base, "外壳重跑验收");
+  const client = await localWorkspace(page, base, "外壳重跑验收");
   await openWorkflow(client, authoredShellGraph({ roles: true }), { humanApproval: true });
   await button(page, "工作流画板").click();
   const board = page.getByRole("complementary", { name: "工作流画板" });
@@ -28,7 +28,10 @@ await withStudioBrowser(async (browser, base) => {
     const { projectId, revision, contextRevision, size } = await client.read("scene_state");
     const { run } = await client.read("domain_call", { domain: "workflow", action: "get", args: {  } });
     const input = houseExecutionInput(run, nodeId, size);
-    const result = await client.read("domain_call", { domain: "workflow", action: "step", args: { guards: { projectId: projectId, revision: revision, contextRevision: contextRevision }, runId: run.runId, expectedRunVersion: run.runVersion, opId: crypto.randomUUID(), nodeId, action: "execute", ...(input && { input }) } });
+    const result = await client.read("domain_call", { domain: "workflow", action: "step", args: {
+      guards: { projectId, revision, contextRevision }, runId: run.runId, expectedRunVersion: run.runVersion,
+      opId: crypto.randomUUID(), nodeId, action: "execute", compact: false, ...(input && { input }),
+    } });
     assert.equal(result.run.nodes[nodeId].error, undefined);
     await status(nodeId, expected);
   }

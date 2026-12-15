@@ -538,11 +538,11 @@ async function retryResult(page, name, args, invalidate) {
   let polls = 0, posts = 0;
   await page.route("**/studio/*", async route => {
     const path = new URL(route.request().url()).pathname;
-    if (path === "/studio/connect") return route.fulfill({ status: 201, json: { expiresAt: Date.now() + 180000, code: "ABCDE-12345" } });
+    if (path === "/studio/connect") return route.fulfill({ status: 201, json: { mode: "oauth", expiresAt: Date.now() + 180000, code: "ABCDE-12345" } });
     if (path === "/studio/poll") {
       if (polls++) await finish.promise;
       return route.fulfill({ json: { status: "connected", expiresAt: Date.now() + 180000,
-        call: { id, name, args }, finishBy: Date.now() + 120000 }, headers: { "X-Voxel-Lease-Until": String(Date.now() + 120000) } });
+        call: { id, name, args }, startBy: Date.now() + 35_000, finishBy: Date.now() + 120000 }, headers: { "X-Voxel-Lease-Until": String(Date.now() + 120000) } });
     }
     if (path === "/studio/result") {
       const { result } = route.request().postDataJSON();
@@ -557,9 +557,11 @@ async function retryResult(page, name, args, invalidate) {
   });
   await page.evaluate(async () => {
     const { connectAgentRelay } = await import("/src/agentRelay.ts");
+    const readBinding = () => ({ projectId: read().projectId, projectTitle: "Workshop" });
     window.dispatches = 0;
-    window.closeReaderRelay = connectAgentRelay({ authMode: "oauth", sessionId: "workflow-reader", projectId: read().projectId,
-      projectTitle: "Workshop", onStatus() {}, onDirectGrant() {}, dispatch: (name, args, signal, retain) => {
+    window.closeReaderRelay = connectAgentRelay({ endpoint: { base: location.origin, surface: "web", expectedMode: "oauth" },
+      expectedMode: "oauth", sessionId: "workflow-reader", ...readBinding(), readBinding,
+      signal: new AbortController().signal, onStatus() {}, dispatch: (name, args, signal, retain) => {
         dispatches++;
         return reader.dispatch(name, args, signal, retain);
       } });

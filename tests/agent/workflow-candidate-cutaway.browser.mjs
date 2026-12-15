@@ -227,5 +227,5 @@ await withStudioBrowser(async (browser, base) => {
     replay.structuredContent.revision, replay.content.map(i => i.type)], [true, id, built.runId, revision, ["text"]]);
   assert.equal(downloads, 1);
   console.log("Paired candidate cutaways, route repair, stale delivery and save claim, and single bound download passed.");
-});
+}, { hostedOAuth: true });
 await writeVerifyMarker(import.meta.url);

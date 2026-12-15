@@ -122,7 +122,7 @@ async function withReviewWorkspace(name, graph, scenario, { buildMaxRetries } = 
       await saved(page);
       const api = await authorizeWorkspace(page, base, name);
       await api.rpc("initialize", { protocolVersion: "2025-11-25",
-        capabilities: { experimental: { voxelStudioWorkflow: { version: 1 } } },
+        capabilities: {},
         clientInfo: { name: "workflow-review-verdict", version: "1" } });
       const guards = async () => {
         const { projectId, revision, contextRevision } = await api.read("scene_context");
@@ -156,7 +156,7 @@ async function withReviewWorkspace(name, graph, scenario, { buildMaxRetries } = 
     } finally {
       await context.close();
     }
-  });
+  }, { hostedOAuth: true });
 }
 
 test("OAuth MCP clients can replay the advertised rejection and then the repaired candidate approval", async t => {

@@ -6,7 +6,7 @@ import type { ToolCall } from "./types.ts";
 
 export function agentAuthority(call: ToolCall, projectId: string): AgentAuthority {
   return {
-    projectId, owner: call.owner, windowId: call.session,
+    projectId, owner: call.owner, windowId: call.operationWindowId, mountId: call.connection?.mountId,
     caller: call.local ? "provider" : "mcp",
     verify() {
       if (call.verify().model.buildContext.projectId !== projectId) throw new Error("工程已切换，请重新连接。");

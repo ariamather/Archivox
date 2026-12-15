@@ -169,6 +169,6 @@ await withStudioBrowser(async (browser, base) => {
   assert.equal(foreign.code, "request_not_found");
   assert.deepEqual(foreign, nonexistent);
   console.log("Chrome: fresh agent database, private note isolation, retry, paging/reload, empty marks, authorization revoked during read, and identical foreign/missing errors passed.");
-});
+}, { hostedOAuth: true });
 
 await writeVerifyMarker(import.meta.url);

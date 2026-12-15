@@ -8,11 +8,13 @@ import { createInterface } from "node:readline";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-/** Use isolated CLI state with the token the workbench just authorized for this test project. */
+/** Use isolated CLI state and attach a credential only for a hosted OAuth grant. */
 export async function openCliClient(kind, base, token) {
   const url = base + "/mcp";
   const root = await mkdtemp(join(process.env.VOXEL_CLI_SCRATCH || tmpdir(),"voxel-studio-cli-"));
-  const env = {...process.env, CODEX_HOME:join(root,"codex"), CLAUDE_CONFIG_DIR:join(root,"claude"), VOXEL_TEST_MCP_TOKEN:token};
+  const env = { ...process.env, HOME: root, CODEX_HOME: join(root, "codex"), CLAUDE_CONFIG_DIR: join(root, "claude") };
+  delete env.VOXEL_TEST_MCP_TOKEN;
+  if (token) env.VOXEL_TEST_MCP_TOKEN = token;
   // These isolated clients call a loopback fixture even on hosts with a system proxy.
   for (const key of ["NO_PROXY", "no_proxy"]) {
     env[key] = [env[key], "localhost", "127.0.0.1", "::1"].filter(Boolean).join(",");
@@ -21,7 +23,7 @@ export async function openCliClient(kind, base, token) {
   const cleanup = () => rm(root,{recursive:true,force:true,maxRetries:12,retryDelay:200});
   function checkedToolOutput(result) {
     const output = JSON.stringify(result);
-    assert.equal(output?.includes(token), false, "The client tool result must never echo the fixture bearer");
+    if (token) assert.equal(output?.includes(token), false, "The client tool result must never echo the fixture bearer");
     return output;
   }
   if(kind==="codex") {
@@ -33,8 +35,7 @@ base_url = "${base}/v1"
 wire_api = "responses"
 [mcp_servers.voxel_studio]
 url = "${url}"
-bearer_token_env_var = "VOXEL_TEST_MCP_TOKEN"
-`);
+${token ? 'bearer_token_env_var = "VOXEL_TEST_MCP_TOKEN"\n' : ""}`);
     const js = env.VOXEL_CODEX_JS;
     const child = spawn(js ? process.execPath : (env.VOXEL_CODEX_EXE || "codex"),[...(js?[js]:[]),"app-server","--stdio"],{env,cwd:root,stdio:["pipe","pipe","pipe"]});
     const closed = once(child,"close").catch(()=>{});
@@ -54,7 +55,14 @@ bearer_token_env_var = "VOXEL_TEST_MCP_TOKEN"
     child.on("exit",stop);child.on("error",stop);
     const rpc=(method,params)=>new Promise((resolve,reject)=>{
       const id=++seq; const timeout=setTimeout(()=>{waiting.delete(id);reject(new Error("Codex timed out at "+method));},30000);
-      waiting.set(id,data=>{clearTimeout(timeout);waiting.delete(id);if(data.error) reject(new Error(method+": "+String(data.error.message).replaceAll(token, "[fixture bearer]")));else resolve(data.result);});
+      waiting.set(id, data => {
+        clearTimeout(timeout);
+        waiting.delete(id);
+        if (data.error) {
+          const message = String(data.error.message);
+          reject(new Error(method + ": " + (token ? message.replaceAll(token, "[fixture bearer]") : message)));
+        } else resolve(data.result);
+      });
       child.stdin.write(JSON.stringify({id,method,params})+"\n");
     });
     try {
@@ -75,7 +83,9 @@ bearer_token_env_var = "VOXEL_TEST_MCP_TOKEN"
   }
   assert.equal(kind,"claude");
   const config=join(root,"mcp.json");
-  await writeFile(config,JSON.stringify({mcpServers:{voxel_studio:{type:"http",url,headers:{Authorization:"Bearer "+token}}}}),{mode:0o600});
+  await writeFile(config, JSON.stringify({ mcpServers: { voxel_studio: { type: "http", url,
+    ...(token && { headers: { Authorization: "Bearer " + token } }),
+  } } }), { mode: 0o600 });
   return { async call(tool,args={},expectError=false) {
     const name="mcp__voxel_studio__"+tool;const useId="toolu_"+randomUUID();
     let observed;
@@ -99,7 +109,7 @@ bearer_token_env_var = "VOXEL_TEST_MCP_TOKEN"
     await once(server,"listening");
     const localEnv={...env,ANTHROPIC_BASE_URL:"http://127.0.0.1:"+server.address().port,ANTHROPIC_API_KEY:"isolated-cli-acceptance",CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC:"1",DISABLE_NON_ESSENTIAL_MODEL_CALLS:"1",ENABLE_TOOL_SEARCH:"false"};
     delete localEnv.CLAUDE_CODE_OAUTH_TOKEN;delete localEnv.ANTHROPIC_AUTH_TOKEN;
-    const child=spawn(env.VOXEL_CLAUDE_EXE||"claude",["-p","--model","claude-haiku-4-5","--strict-mcp-config","--mcp-config",config,"--tools","","--allowedTools",name,"--","Run the requested Studio tool."],{env:localEnv,cwd:root,stdio:["ignore","ignore","ignore"]});
+    const child=spawn(env.VOXEL_CLAUDE_EXE||"claude",["--bare","-p","--no-session-persistence","--model","claude-haiku-4-5","--strict-mcp-config","--mcp-config",config,"--tools","","--allowedTools",name,"--","Run the requested Studio tool."],{env:localEnv,cwd:root,stdio:["ignore","ignore","ignore"]});
     const timer=setTimeout(()=>child.kill(),45000);
     try{
       const [status]=await once(child,"exit");assert.equal(status,0);

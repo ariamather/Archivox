@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import { SceneHistory } from "../../packages/core/src/index.ts";
 import { editTemplateBlock } from "../../packages/mod-resources/src/block-templates.ts";
 import { projectRowsFromSnapshot } from "../../apps/studio/src/projectPersistenceProtocol.ts";
-import { authorizeWorkspace, button, expect, saved, withStudioBrowser } from "../agent/browser-harness.mjs";
+import { localWorkspace, button, expect, saved, withStudioBrowser } from "../agent/browser-harness.mjs";
 
 const id = "phase3-paged-app";
 const title = "增量视口工程";
@@ -143,7 +143,7 @@ await withStudioBrowser(async (browser, base) => {
   await ready(page, id, 4);
   await expect(page.locator(".block-detail > code")).toHaveText("minecraft:stone_bricks");
 
-  const mcp = await authorizeWorkspace(page, base, title);
+  const mcp = await localWorkspace(page, base, title);
   await button(page, "相机与导览").click();
   const capture = async () => {
     const download = page.waitForEvent("download");

@@ -1,10 +1,11 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { object } from "./tools.mjs";
+import { relayLimits } from "./catalog.mjs";
+import { mcpPath } from "./deployment.mjs";
 
 const scope = "studio";
-export const mcpPath = "/mcp";
 const resourceMetadataPath = "/.well-known/oauth-protected-resource";
-export const pairingTtl = 5 * 60_000;
+const pairingTtl = 5 * 60_000;
 const codeTtl = 60_000;
 const grantTtl = 4 * 60 * 60_000;
 const opaque = () => randomBytes(32).toString("base64url");
@@ -14,21 +15,34 @@ const escapeHtml = (value) => String(value).replace(/[&<>"']/g, (char) =>
   ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]);
 const pkceVerifier = /^[A-Za-z0-9._~-]{43,128}$/;
 const pkceChallenge = /^[A-Za-z0-9_-]{43}$/;
+const trustedHttpsRedirects = new Set(["https://antigravity.google/oauth-callback"]);
 
-function localRedirect(value) {
+function redirectPolicy(value) {
+  if (typeof value !== "string" || !value || value.length > 500) return;
+  if (trustedHttpsRedirects.has(value)) return { formSource: new URL(value).origin, external: true };
+  return loopbackPolicy(value);
+}
+
+function loopbackPolicy(value) {
   try {
     const url = new URL(value);
-    return ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname)
-      && url.protocol === "http:" && Boolean(url.port) && !url.username && !url.password && !url.hash;
+    if (!["127.0.0.1", "localhost", "[::1]"].includes(url.hostname)
+        || url.protocol !== "http:" || !url.port || url.username || url.password || url.hash) return;
+    return { formSource: url.hostname === "[::1]" ? undefined : url.origin, external: false };
   } catch {
-    return false;
+    return;
   }
 }
 
-function page(res, status, body) {
+function pageCsp(formSource) {
+  const sources = formSource ? `'self' ${formSource}` : "'self'";
+  return `default-src 'none'; style-src 'unsafe-inline'; form-action ${sources}; frame-ancestors 'none'; base-uri 'none'`;
+}
+
+function page(res, status, body, formSource) {
   res.writeHead(status, {
     "Content-Type": "text/html; charset=utf-8",
-    "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self' http://localhost:* http://127.0.0.1:*; frame-ancestors 'none'; base-uri 'none'",
+    "Content-Security-Policy": pageCsp(formSource),
     "Referrer-Policy": "same-origin",
   }).end(`<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Archivox 配对</title><style>body{font:16px/1.55 system-ui,sans-serif;background:#eef2eb;color:#1c2a23;margin:0;padding:8vh 1rem}main{max-width:28rem;margin:auto;padding:2rem;background:white;border-radius:12px}h1{font-size:1.45rem}input,button{font:inherit;padding:.5rem .75rem;margin-top:.4rem;border:1px solid #65746a;border-radius:4px}label{display:block}button{background:#244637;color:white;cursor:pointer}.hint{color:#46564a}</style><main><h1>连接 Archivox</h1>${body}</main></html>`);
 }
@@ -45,25 +59,51 @@ function form(res, txn, error) {
     </form>`);
 }
 
-function confirmation(res, txn, client, window) {
+function confirmation(res, txn, { client, window }, { formSource, external }) {
+  const externalNotice = external === true
+    ? `<p class="hint">授权结果将返回 ${escapeHtml(new URL(formSource).hostname)}。请只在你刚发起的客户端中完成授权。</p>`
+    : "";
   page(res, 200, `
     <p><strong>${escapeHtml(client.client_name)}</strong> 请求访问工程 <strong>${escapeHtml(window.projectTitle)}</strong>。</p>
     <p class="hint">客户端可以查看本机工程列表、在工程间切换，并读取当前工程的方块、视图、部件及已提交的请求、图片和标记。它能创建、重命名和编辑工程，永久删除前由你确认。已锁定的施工范围约束方块改动。你手动切换工程或断开连接会结束此次授权。</p>
     <p class="hint">客户端也可推进此工程的建筑工作流并查看候选截图。人工断点仍由你批准。</p>
+    ${externalNotice}
     <form method="post" action="/authorize">
       <input type="hidden" name="txn" value="${txn}">
       <button type="submit" name="confirm" value="yes">授权并返回客户端</button>
       <button type="submit" name="confirm" value="no">取消</button>
-    </form>`);
+    </form>`, formSource);
 }
 
-export function createOAuth(base, { findPairing, isLive, json }) {
+function digestCall(name, input) {
+  return createHash("sha256").update(JSON.stringify([name, input], (_, value) => object(value)
+    ? Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]])) : value)).digest("hex");
+}
+
+function retainedReceipt(call, result, receipt) {
+  const saved = { ...receipt, replayed: false };
+  if (call.name !== "scene_render" || call.leaf.effect !== "external" || call.args.download !== true) {
+    return { ...result, receipt: saved };
+  }
+  const { image, images, data, base64, content, ...metadata } = result;
+  return { ...metadata, replayed: true, receipt: saved };
+}
+
+function windowState(window, now) {
+  if (window.closedAt !== undefined) return false;
+  if (window.grantExpiresAt !== undefined) return window.grantExpiresAt > now;
+  return window.pairExpiresAt > now && window.leaseUntil > now;
+}
+
+export function createOAuth(base, { json }) {
   const canonicalResource = base + mcpPath;
   const resourceDiscoveryPath = resourceMetadataPath + mcpPath;
   const clients = new Map();
   const transactions = new Map();
   const codes = new Map();
   const tokens = new Map();
+  const pairings = new Map();
+  const receipts = new WeakMap();
   const resourceMetadata = {
     resource: canonicalResource, authorization_servers: [base], bearer_methods_supported: ["header"], scopes_supported: [scope],
   };
@@ -89,10 +129,57 @@ export function createOAuth(base, { findPairing, isLive, json }) {
   }
 
   function validGrant(grant, now) {
-    if (!grant || grant.resource !== canonicalResource || grant.expiresAt <= now) return false;
-    const { window } = grant;
-    return window.authMode !== "direct" ||
-      (window.closedAt === undefined && (window.grantExpiresAt !== undefined || isLive(window, now)));
+    return grant?.resource === canonicalResource && grant.expiresAt > now;
+  }
+
+  function isLive(window, now = Date.now()) {
+    return windowState(window, now) && window.leaseUntil > now;
+  }
+
+  function findPairing(code) {
+    const window = pairings.get(code);
+    if (window && !window.pairUsed && isLive(window)) return window;
+  }
+
+  function openWindow(window, now, recheck) {
+    if (recheck !== undefined) return { status: 400, body: { error: "invalid_window" } };
+    let code;
+    do { code = randomBytes(5).toString("hex").toUpperCase(); } while (pairings.has(code));
+    pairings.set(code, window);
+    receipts.set(window, new Map());
+    window.code = code;
+    window.pairExpiresAt = now + pairingTtl;
+    return { status: 201, body: { mode: "oauth", code: code.slice(0, 5) + "-" + code.slice(5),
+      expiresAt: window.pairExpiresAt } };
+  }
+
+  function updateReceipts(window, now, online) {
+    const unavailableAt = Math.min(window.closedAt ?? now, window.leaseUntil);
+    for (const [opId, receipt] of receipts.get(window)) {
+      if (!online) receipt.expiresAt ??= unavailableAt + relayLimits.receiptMs;
+      if (receipt.expiresAt <= now) receipts.get(window).delete(opId);
+    }
+  }
+
+  function remember(window, call, result) {
+    const opId = call.opId;
+    if (call.leaf.effect === "read" || !object(result?.receipt) ||
+        typeof opId !== "string" || result.receipt.opId !== opId) return;
+    const cache = receipts.get(window);
+    if (cache.has(opId)) return;
+    if (cache.size >= relayLimits.receipts) cache.delete(cache.keys().next().value);
+    cache.set(opId, { digest: digestCall(call.name, call.args), result: retainedReceipt(call, result, result.receipt) });
+  }
+
+  function replay(window, { name, leaf, args, input }) {
+    const receipt = receipts.get(window).get(args.opId);
+    if (!receipt) return;
+    if (name === "edit_receipt") return { result: receipt.result.receipt };
+    if (leaf.effect === "read") return;
+    if (receipt.digest !== digestCall(name, input)) {
+      return { error: { code: "op_id_conflict", message: "This opId was used for different arguments." } };
+    }
+    return { result: { ...receipt.result, receipt: { ...receipt.result.receipt, replayed: true } } };
   }
 
   function grant(req) {
@@ -113,7 +200,7 @@ export function createOAuth(base, { findPairing, isLive, json }) {
     if (clients.size >= 128) return json(res, 429, { error: "temporarily_unavailable" });
     const redirects = body?.redirect_uris;
     if (!Array.isArray(redirects) || redirects.length < 1 || redirects.length > 8
-        || !redirects.every((uri) => typeof uri === "string" && uri.length <= 500 && localRedirect(uri))) {
+        || !redirects.every(redirectPolicy)) {
       return json(res, 400, { error: "invalid_redirect_uri" });
     }
     if (body.token_endpoint_auth_method && body.token_endpoint_auth_method !== "none") {
@@ -166,7 +253,12 @@ export function createOAuth(base, { findPairing, isLive, json }) {
       const pairing = (params.get("pairing") ?? "").trim().toUpperCase().replaceAll("-", "");
       transaction.window = findPairing(pairing);
       if (!transaction.window) return form(res, txn, "配对码无效、已使用或已过期。");
-      return confirmation(res, txn, transaction.client, transaction.window);
+      const policy = redirectPolicy(transaction.redirect);
+      if (!policy) {
+        transactions.delete(txn);
+        return page(res, 400, "<p>客户端授权请求无效。请从客户端重新发起配对。</p>");
+      }
+      return confirmation(res, txn, transaction, policy);
     }
     const { window } = transaction;
     if (!window || !isLive(window) || window.pairUsed || window.pairExpiresAt <= Date.now()) {
@@ -210,9 +302,21 @@ export function createOAuth(base, { findPairing, isLive, json }) {
   }
 
   return {
-    cleanup, grant, validGrant,
-    issueDirect(window, now) {
-      return { authMode: "direct", ...issue(window, now), claimBy: window.pairExpiresAt };
+    sweep: cleanup, windowState, openWindow, updateReceipts, remember, replay,
+    onClose(window) { pairings.delete(window.code); },
+    discard(window, now) {
+      return window.grantExpiresAt === undefined || window.grantExpiresAt <= now ||
+        window.closedAt + relayLimits.receiptMs <= now;
+    },
+    clearReceipts(window) { receipts.get(window).clear(); },
+    beginRequest(req) {
+      const access = grant(req);
+      if (access) return { grant: access, window: access.window, generation: access.window.projectGeneration };
+    },
+    validateAfterRead(access, now) { return validGrant(access.grant, now); },
+    validateWindow({ window, generation }) { return generation === window.projectGeneration; },
+    pollStatus(window) {
+      return { status: window.grantExpiresAt ? "connected" : "waiting", expiresAt: window.grantExpiresAt };
     },
     challenge(res, rejected) {
       return json(res, 401, { error: rejected ? "invalid_token" : "unauthorized" }, {

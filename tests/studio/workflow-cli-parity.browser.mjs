@@ -13,7 +13,7 @@ import { buildSeed, inspectBuild, structureFingerprint } from "../../apps/cli/pi
 import { loadRecipe, plotBounds } from "../../apps/cli/recipe.mjs";
 import { readWorkflowStage } from "../../apps/cli/workflow-stages.mjs";
 import { openBuild } from "../../apps/cli/exports.mjs";
-import { closeTestRelay, startTestRelay, viteFsUrl } from "../support/test-host.mjs";
+import { closeTestRelay, startTestWebRelay, viteFsUrl } from "../support/test-host.mjs";
 import mcpBrowser from "../agent/mcp-browser.cjs";
 import { toolLeaf, wireCall } from "../../apps/relay/catalog.mjs";
 import { ellipse, faceLoftRecipe } from "./workflow-face-loft-fixtures.mjs";
@@ -36,7 +36,7 @@ async function standaloneRoutes(t, page, project) {
   const providerPath = "/parity-model/v1";
   const completionPath = providerPath + "/chat/completions";
   let modelReply;
-  const relay = await startTestRelay({ serveUi(request, response, path) {
+  const relay = await startTestWebRelay({ hostedOAuth: true, serveUi(request, response, path) {
     const reply = modelReply;
     if (path !== completionPath || request.method !== "POST" || !reply) return false;
     const chunks = [];
@@ -54,10 +54,10 @@ async function standaloneRoutes(t, page, project) {
   t.after(() => closeTestRelay(relay));
   const base = new URL(page.url()).origin;
   // Proxy the harness's same-origin Studio connection to the isolated HTTP relay.
-  await page.route(url => url.origin === base && (url.pathname.startsWith("/studio/") || url.pathname === completionPath), async route => {
+  await page.route(url => url.origin === base && (url.pathname.startsWith("/studio/") || url.pathname === "/health" || url.pathname === completionPath), async route => {
     const request = route.request();
     const path = new URL(request.url()).pathname;
-    const response = await route.fetch({ url: relay.base + path, headers: { ...request.headers(), origin: relay.base } });
+    const response = await route.fetch({ url: relay.base + path, headers: { ...request.headers(), host: new URL(relay.base).host, origin: relay.base } });
     await route.fulfill({ response });
   });
   const providerBase = base + providerPath;
@@ -108,8 +108,10 @@ async function standaloneRoutes(t, page, project) {
       active = { id, host, router, controller, startRevision };
       if (!pair) return;
       return new Promise((resolve, reject) => {
-        connectAgentRelay({ sessionId: connection.id, projectId: id, projectTitle: id, authMode: "oauth", signal: controller.signal,
-          dispatch: relayDispatch(host, router, connection.id), onStatus: status => {
+        connectAgentRelay({ endpoint: { base: location.origin, surface: "web", expectedMode: "oauth" },
+          sessionId: session, projectId: id, projectTitle: id, expectedMode: "oauth", signal: controller.signal,
+          readBinding: () => ({ projectId: id, projectTitle: id }),
+          dispatch: relayDispatch(host, router, connection), onStatus: status => {
             if (status.state === "waiting") resolve(status.code);
             if (status.state === "error") reject(new Error(status.error));
           } });

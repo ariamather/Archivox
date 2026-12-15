@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { authorizeWorkspace, button, expect, exportSnapshot, saved, withStudioBrowser } from "../agent/browser-harness.mjs";
+import { localWorkspace, button, expect, exportSnapshot, saved, withStudioBrowser } from "../agent/browser-harness.mjs";
 
 await withStudioBrowser(async (browser, base) => {
   const context = await browser.newContext({ viewport: { width: 1440, height: 920 }, hasTouch: true });
@@ -10,7 +10,7 @@ await withStudioBrowser(async (browser, base) => {
   await page.goto(base);
   await saved(page);
   const starterTitle = await page.locator(".project-title").innerText();
-  const { read } = await authorizeWorkspace(page, base, starterTitle);
+  const { read } = await localWorkspace(page, base, starterTitle);
   const toolbar = page.getByRole("group", { name: "画布操作" });
   const surface = page.getByRole("region", { name: "三维建筑画布" });
   const coordinates = page.getByLabel("相机坐标");

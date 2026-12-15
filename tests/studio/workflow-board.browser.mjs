@@ -1,7 +1,7 @@
 import { authoredShellGraph, houseExecutionInput } from "./workflow-semantic-fixtures.mjs";
 import assert from "node:assert/strict";
 import { join } from "node:path";
-import { authorizeWorkspace, button, expect, openWorkflow, saved, withStudioBrowser } from "../agent/browser-harness.mjs";
+import { localWorkspace, button, expect, openWorkflow, saved, withStudioBrowser } from "../agent/browser-harness.mjs";
 
 async function verifyDiagram(stage, name) {
   const diagram = stage.getByRole("img", { name, exact: true });
@@ -50,7 +50,7 @@ await withStudioBrowser(async (browser, base) => {
   await expect(agent.getByText("写入范围", { exact: true })).toBeVisible();
   await expect(request).toBeVisible();
   await expect(button(agent, "提交协作请求")).toBeVisible();
-  await expect(button(agent, "改用 OAuth 配对码")).toBeVisible();
+  await expect(agent.getByText("本机 MCP 已就绪", { exact: true })).toBeVisible();
   await expect(agent.locator(".relay-address")).toHaveText(base + "/mcp");
   for (const name of ["本地任务", "实时协作", "添加任务附件", "保存到本地任务", "复制任务", "用模型预览"]) {
     await expect(agent.getByRole("button", { name, exact: true, includeHidden: true })).toHaveCount(0);
@@ -64,10 +64,10 @@ await withStudioBrowser(async (browser, base) => {
   await button(agent, "模型 API").click();
   await expect(agent.getByLabel("API 基础网址")).toBeVisible();
   await expect(board).toBeVisible();
-  await button(page, "本地 MCP").click();
-  let client = await authorizeWorkspace(page, base, "画板验收");
+  await button(page, "MCP").click();
+  let client = await localWorkspace(page, base, "画板验收");
   await client.rpc("initialize", {
-    protocolVersion: "2025-11-25", capabilities: { experimental: { voxelStudioWorkflow: { version: 1 } } },
+    protocolVersion: "2025-11-25", capabilities: {},
     clientInfo: { name: "workflow-board-check", version: "1" },
   });
   await toggleAgent.click();
@@ -158,10 +158,10 @@ await withStudioBrowser(async (browser, base) => {
   await page.reload();
   await saved(page);
   if (!await agent.isVisible()) await toggleAgent.click();
-  if (!await button(agent, "改用 OAuth 配对码").isVisible()) await button(page, "本地 MCP").click();
-  client = await authorizeWorkspace(page, base, "画板验收");
+  if (!await agent.getByText("本机 MCP 已就绪", { exact: true }).isVisible()) await button(page, "MCP").click();
+  client = await localWorkspace(page, base, "画板验收");
   await client.rpc("initialize", { protocolVersion: "2025-11-25",
-    capabilities: { experimental: { voxelStudioWorkflow: { version: 1 } } },
+    capabilities: {},
     clientInfo: { name: "workflow-board-check", version: "1" } });
   await toggleAgent.click();
   await launcher.click();
@@ -279,7 +279,7 @@ async function verifyLoftPreview(browser, base) {
   await button(page, "创建工程").click();
   await saved(page);
 
-  const client = await authorizeWorkspace(page, base, title);
+  const client = await localWorkspace(page, base, title);
   const { run } = await openWorkflow(client, authoredShellGraph({ interior: false }), { humanApproval: true });
   const { guards } = await client.read("scene_state");
   const nodeId = "plan.shell";

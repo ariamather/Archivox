@@ -5,7 +5,7 @@ import { createServer } from "node:http";
 import { SceneHistory } from "../../packages/core/src/index.ts";
 import { encodeProjectFile } from "../../packages/project-file/src/index.ts";
 import { importBlockEntity } from "../../packages/schematic/src/exchange-common.ts";
-import { authorizeWorkspace, button, expect, exportSnapshot, saved, withStudioBrowser } from "./browser-harness.mjs";
+import { localWorkspace, button, expect, exportSnapshot, saved, withStudioBrowser } from "./browser-harness.mjs";
 
 const title = "A 窗、B 墙 · Agent 验收";
 const partA = "A 窗";
@@ -95,7 +95,7 @@ async function assertPng(page, data) {
 }
 
 async function testMcp(page, base, baseline) {
-  const { rpc, call, read, token } = await authorizeWorkspace(page, base, title);
+  const { rpc, call, read } = await localWorkspace(page, base, title);
   const list = (await rpc("tools/list")).tools.map(tool => tool.name);
   assert(["scene_state", "scene_context", "scene_read_blocks", "scene_render", "domain_call"].every(name => list.includes(name)));
   assert(list.includes("scene_inspect"));
@@ -177,7 +177,7 @@ async function testMcp(page, base, baseline) {
 
   if (process.env.VOXEL_MCP_CLIENT) {
     const { openCliClient } = await import("./cli-client.mjs");
-    const client = await openCliClient(process.env.VOXEL_MCP_CLIENT, base, token);
+    const client = await openCliClient(process.env.VOXEL_MCP_CLIENT, base);
     try { assert.equal((await client.call("scene_state")).revision, applied.revision); }
     finally { await client.close(); }
   }
@@ -198,7 +198,7 @@ async function testMcp(page, base, baseline) {
   assert.equal((await read("scene_read_blocks", { revision: current.revision, box: a })).total, 29);
   await button(page, "撤销").click();
   assert.deepEqual(SceneHistory.fromSnapshot(await exportSnapshot(page)).blocks(), SceneHistory.fromSnapshot(baseline).blocks());
-  console.log("Chrome + OAuth MCP: exact A marks, locked B, six cells only, atomic and stale rejection, verified PNGs, one undo.");
+  console.log("Chrome + local MCP: exact A marks, locked B, six cells only, atomic and stale rejection, verified PNGs, one undo.");
 }
 
 function actionName(name, args) {

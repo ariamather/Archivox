@@ -3,7 +3,7 @@ import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { workflowEdgeKey } from "../../packages/core/src/workflowGraph.ts";
 import { authoredShellGraph } from "./workflow-semantic-fixtures.mjs";
-import { authorizeWorkspace, button, expect, openWorkflow, saved, withStudioBrowser } from "../agent/browser-harness.mjs";
+import { localWorkspace, button, expect, openWorkflow, saved, withStudioBrowser } from "../agent/browser-harness.mjs";
 
 const proof = process.env.WORKFLOW_GRAPH_PROOF;
 if (proof) await mkdir(proof, { recursive: true });
@@ -21,7 +21,7 @@ await withStudioBrowser(async (browser, base) => {
   await button(page, "创建工程").click();
   await saved(page);
 
-  const client = await authorizeWorkspace(page, base, "流程节点与建筑验收");
+  const client = await localWorkspace(page, base, "流程节点与建筑验收");
   const graph = authoredShellGraph({ roles: true });
   await openWorkflow(client, graph);
 

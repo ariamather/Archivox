@@ -49,7 +49,7 @@ const retiredProgramModule = /\b(?:agentPrograms(?:Compiler|Geometry|Architectur
 const retiredProgramSymbol = /\b(?:compileAgentProgram|scopedPreviewSource)\b/u;
 const retiredEndpoint = /\/mcp(?:\/workflow\b|\?workflow=)|\b(?:legacyPath|workflowPath|agentRelayWorkflowMcpUrl|withWorkflow)\b|\b(?:mcp|grant)\.workflow\b/u;
 const retiredGuestMethod = /\bvoxel\.(?:part|clear|gradient|shade|tone|nearest|family|variant|stairs|connectStairs|roof|tall|beam|facing|opposite)\s*\(/u;
-const mcpTransport = /^(?:apps\/relay\/(?:oauth|server|tools)\.mjs|apps\/studio\/src\/(?:agentRelay\.ts|agent\/router\/types\.ts))$/u;
+const mcpTransport = /^(?:apps\/relay\/(?:deployment|local|windows|mcp|oauth|server|tools)\.mjs|apps\/web\/server\.mjs|apps\/studio\/src\/(?:agentRelay(?:Endpoint|Calls|Delivery)?\.ts|agent\/(?:router\/types\.ts|useRelayConnection\.ts|(?:AgentConnections|LocalMcpPanel|WebOAuthPanel)\.tsx)))$/u;
 const workflowSwitch = /\bworkflow\s*(?:\??:\s*boolean\b|=\s*(?:true|false)\b)|\bsearchParams\.(?:get|has)\(["']workflow["']\)/u;
 const programDiscovery = /\/(?:programCapabilities|programExamples|agentProgramsExamples)\.[mc]?[jt]s$/u;
 const retiredDiscovery = /\b(?:classic|classicExamples|erebor|pagoda)\b|\bengines(?:\.v1\b|\s*[:=]\s*\{\s*["']?v1["']?\s*:)|\bengine\s*:\s*["']v1["']/u;

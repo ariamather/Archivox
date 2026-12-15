@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { projectSnapshot } from "../../apps/studio/src/projectPersistenceProtocol.ts";
 import { SceneHistory } from "../../packages/core/src/index.ts";
 import { plannedShellGraph } from "../../packages/core/test/fixtures/workflow-graphs.ts";
-import { authorizeWorkspace, button, expect, saved, withStudioBrowser } from "../agent/browser-harness.mjs";
+import { localWorkspace, button, expect, saved, withStudioBrowser } from "../agent/browser-harness.mjs";
 
 const referenceId = "photo.style";
 const bounds = { min: { x: 0, y: 0, z: 0 }, max: { x: 5, y: 3, z: 5 } };
@@ -96,7 +96,7 @@ async function exercise(browser, base, authored) {
     await page.getByRole("dialog").getByRole("textbox", { name: "名称" }).fill(title);
     await button(page, "创建工程").click();
     await saved(page);
-    let api = await authorizeWorkspace(page, base, title);
+    let api = await localWorkspace(page, base, title);
 
     const readRun = () => api.read("domain_call", { domain: "workflow", action: "get", args: {  } });
     const guards = async () => {
@@ -201,8 +201,7 @@ async function exercise(browser, base, authored) {
       assert.deepEqual(await storedState(page, projectId), before, `${id} rejection must leave no saved writes`);
     }
 
-    // Both old guards predate the scene commits. The original authorization can
-    // read and replay those receipts without rerunning either effect.
+    // Both old guards predate the scene commits. The local owner can replay the durable effects.
     assert.equal((await api.read("edit_receipt", { opId: shellInspection.args.opId })).status, "committed");
     assert.deepEqual(await api.read("domain_call", { domain: "workflow", action: "step", args: shellInspection.args }), shellInspection.receipt);
     if (originalReference) {
@@ -210,9 +209,11 @@ async function exercise(browser, base, authored) {
     }
     await page.reload();
     await saved(page);
-    api = await authorizeWorkspace(page, base, title);
-    assert.equal((await api.read("edit_receipt", { opId: shellInspection.args.opId })).status, "unknown");
-    assert.equal((await api.read("domain_call", { domain: "workflow", action: "step", args: shellInspection.args }, true)).error.code, "stale_guards");
+    api = await localWorkspace(page, base, title);
+    assert.equal((await api.read("edit_receipt", { opId: shellInspection.args.opId })).status, "committed");
+    assert.deepEqual(await api.read("domain_call", { domain: "workflow", action: "step", args: shellInspection.args }), shellInspection.receipt);
+    const staleInspection = { ...shellInspection.args, opId: crypto.randomUUID() };
+    assert.equal((await api.read("domain_call", { domain: "workflow", action: "step", args: staleInspection }, true)).error.code, "stale_guards");
     assert.deepEqual(await storedState(page, projectId), before);
     if (originalReference) {
       const locked = await readRun();
@@ -232,8 +233,10 @@ async function exercise(browser, base, authored) {
       }
       assert.ok(originalReference.args.expectedRunVersion < preparedRerun.expectedRunVersion);
       assert.ok(originalReference.args.guards.revision < preparedRerun.guards.revision);
-      assert.equal((await api.read("edit_receipt", { opId: originalReference.args.opId })).status, "unknown");
-      assert.equal((await api.read("domain_call", { domain: "workflow", action: "step", args: originalReference.args }, true)).error.code, "stale_guards");
+      assert.equal((await api.read("edit_receipt", { opId: originalReference.args.opId })).status, "committed");
+      assert.deepEqual(await api.read("domain_call", { domain: "workflow", action: "step", args: originalReference.args }), originalReference.receipt);
+      const staleReference = { ...originalReference.args, opId: crypto.randomUUID() };
+      assert.equal((await api.read("domain_call", { domain: "workflow", action: "step", args: staleReference }, true)).error.code, "stale_guards");
       assert.deepEqual(await storedState(page, projectId), before);
       const resumed = await api.read("domain_call", { domain: "workflow", action: "step", args: preparedRerun });
       assert.equal(resumed.run.nodes["build.interior"].status, "ready");

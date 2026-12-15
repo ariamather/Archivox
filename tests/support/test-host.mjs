@@ -107,10 +107,21 @@ export function closeTestRelay(relay) {
 
 export async function startTestRelay(options) {
   const { createRelay } = await import("../../apps/relay/server.mjs");
+  return listenTestRelay(port => createRelay({ ...options, port }));
+}
+
+export async function startTestWebRelay({ serveUi, hostedOAuth = false } = {}) {
+  const { createWebRelay } = await import("../../apps/web/server.mjs");
+  return listenTestRelay(port => createWebRelay({
+    port, serveUi, publicOrigin: hostedOAuth ? `http://${host}:${port}` : undefined,
+  }));
+}
+
+async function listenTestRelay(create) {
   for (let attempt = 0; attempt < portAttempts; attempt++) {
     const port = relayPortBase + nextRelayPort;
     nextRelayPort = (nextRelayPort + 1) % relayPortCount;
-    const relay = createRelay({ ...options, port });
+    const relay = create(port);
     const listening = once(relay.server, "listening");
     try {
       relay.listen();

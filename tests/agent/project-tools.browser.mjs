@@ -6,7 +6,7 @@ import { decodeSchematic } from "../../packages/schematic/src/index.ts";
 import { readFile } from "node:fs/promises";
 import { startTestVite } from "../support/test-host.mjs";
 import { writeVerifyMarker } from "../verify-marker.mjs";
-import { authorizeWorkspace, button, expect, saved, withStudioBrowser } from "./browser-harness.mjs";
+import { localWorkspace, button, expect, saved, withStudioBrowser } from "./browser-harness.mjs";
 import { jsonPost } from "./mcp-browser.cjs";
 
 const defaultSize = { width: 19, height: 12, length: 17 };
@@ -130,14 +130,14 @@ async function sizedCreation(browser, base) {
     const page = await context.newPage();
     await page.goto(base);
     await saved(page);
-    let api = await authorizeWorkspace(page, base, await page.locator("h1").innerText());
+    let api = await localWorkspace(page, base, await page.locator("h1").innerText());
     const before = await api.read("scene_state");
     const originalProjects = await projectList(api);
     const request = { name: "Sized dock", opId: "sized-dock", guards: before.guards };
     for (const size of invalidShapes) {
       const response = await jsonPost("/mcp", { jsonrpc: "2.0", id: crypto.randomUUID(), method: "tools/call",
         params: { name: "domain_call", arguments: creation({ ...request, size }) } },
-      { Authorization: "Bearer " + api.token, "MCP-Protocol-Version": "2025-11-25" }, base);
+      { "MCP-Protocol-Version": "2025-11-25" }, base);
       assert.equal(response.status, 200);
       const { error } = await response.json();
       assert.equal(error?.code, -32602);
@@ -166,7 +166,7 @@ async function sizedCreation(browser, base) {
 
     await page.reload();
     await saved(page);
-    api = await authorizeWorkspace(page, base, request.name);
+    api = await localWorkspace(page, base, request.name);
     assert.equal((await sceneSize(api, plotSize)).projectId, created.targetId);
     await button(page, "更多导出选项").click();
     const downloading = page.waitForEvent("download");
@@ -179,7 +179,7 @@ async function sizedCreation(browser, base) {
     await page.getByLabel("选择蓝图或工程包").setInputFiles({ name: "Sized dock.voxelproj", mimeType: "application/octet-stream", buffer });
     await button(page, "作为独立副本打开").click();
     await saved(page);
-    api = await authorizeWorkspace(page, base, await page.locator("h1").innerText());
+    api = await localWorkspace(page, base, await page.locator("h1").innerText());
     assert.notEqual((await sceneSize(api, plotSize)).projectId, created.targetId);
 
     await plotWorkflows(page, api);
@@ -241,7 +241,7 @@ async function studioConstruction(browser, base) {
     await page.getByRole("dialog", { name: "新建工程" }).getByRole("textbox", { name: "名称" }).fill("Studio construction blank");
     await button(page, "创建工程").click();
     await saved(page);
-    const api = await authorizeWorkspace(page, base, "Studio construction blank");
+    const api = await localWorkspace(page, base, "Studio construction blank");
     const blank = await sceneSize(api, defaultSize);
     const preview = (guards, expectedError = false) => api.read("domain_call", {
       domain: "construction", action: "preview_operations", args: { guards, opId: crypto.randomUUID(), label: "Outer pier",
@@ -275,7 +275,7 @@ await withStudioBrowser(async (browser, base) => {
   await page.goto(base);
   await saved(page);
   const original = await page.locator("h1").innerText();
-  const api = await authorizeWorkspace(page,base,original);
+  const api = await localWorkspace(page,base,original);
   async function guards() {
     const s = await api.read("scene_context");
     return { projectId: s.projectId, revision: s.revision, contextRevision: s.contextRevision };
@@ -365,7 +365,7 @@ await withStudioBrowser(async (browser, base) => {
   assert.equal(fresh.blockCount, 1);
   assert.deepEqual(fresh.guards, { projectId: freshContext.projectId, revision: freshContext.revision, contextRevision: freshContext.contextRevision });
   assert.equal(fresh.revision, resized.revision);
-  await expect(page.getByText("已连接此工程")).toBeVisible();
+  await expect(page.getByText("本机 MCP 已就绪", { exact: true })).toBeVisible();
   const receipt = await api.read("edit_receipt", { opId: resize.opId });
   assert.deepEqual(receipt, { opId: resize.opId, projectId: created, action: "project.resize", scope: "durable", status: "committed",
     before: expanded.revision, after: resized.revision, replayed: false });
@@ -373,6 +373,13 @@ await withStudioBrowser(async (browser, base) => {
   const noop = { guards: fresh.guards, size, opId: "resize-tower-noop" };
   assert.deepEqual(await api.read("domain_call", resizing(noop)), { ...resized, previousSize: size, changed: false });
   assert.deepEqual(await api.read("edit_receipt", { opId: noop.opId }), { ...receipt, opId: noop.opId, before: resized.revision });
+  await page.reload();
+  await localWorkspace(page, base, "东塔");
+  assert.deepEqual(await api.read("edit_receipt", { opId: resize.opId }), receipt);
+  assert.deepEqual(await api.read("domain_call", resizing(resize)), resized);
+  const oldGuards = await api.read("domain_call", resizing({ ...resize, opId: crypto.randomUUID() }), true);
+  assert.equal(oldGuards.error.code, "stale_guards");
+  assert.equal((await api.read("scene_state")).revision, resized.revision);
   await api.read("domain_call",{ domain: "history", action: "checkout", args: { opId: crypto.randomUUID(), guards: await guards(), position:1 } });
   const checkedOut = await sceneSize(api, size);
   assert.equal(checkedOut.revision, resized.revision + 1);
@@ -403,6 +410,19 @@ await withStudioBrowser(async (browser, base) => {
   assert.equal((await guards()).projectId, branches[0].id);
   const inBranch = await api.read("scene_read_blocks",{ revision: preserved.revision, box:{from:at,to:at} });
   assert.equal(inBranch.blocks[0][3],"pale_oak_log[axis=z]");
+  const registrationChanges = [];
+  const monitor = request => {
+    if ([base + "/studio/connect", base + "/studio/close"].includes(request.url())) registrationChanges.push(request.url());
+  };
+  page.on("request", monitor);
+  page.once("dialog", dialog => dialog.dismiss());
+  const cancelled = await api.read("domain_call", { domain: "project", action: "delete", args: {
+    opId: crypto.randomUUID(), guards: preserved.guards, id: preserved.projectId, name: branches[0].name,
+  } });
+  assert.deepEqual(cancelled, { deleted: false, projectId: preserved.projectId });
+  assert.deepEqual((await api.read("scene_state")).guards, preserved.guards);
+  assert.deepEqual(registrationChanges, []);
+  page.off("request", monitor);
   await api.read("domain_call",{ domain: "project", action: "select", args: { opId: crypto.randomUUID(), guards: await guards(), id:originalId } });
   await expect(page.getByRole("heading",{name:original,exact:true})).toBeVisible();
   const g = await guards();
@@ -418,7 +438,7 @@ await withStudioBrowser(async (browser, base) => {
   assert(reply.deleted);
   assert.deepEqual(await api.read("domain_call", { domain: "project", action: "create", args: create }), { targetId: created, status: "deleted", switched: false });
   assert(!(await api.read("domain_call", { domain: "project", action: "list", args: {  } })).projects.some(p=>p.id===created));
-  console.log("Project sizing, guarded resize receipts and checkout, Studio blank expansion, portable round-trip and full plot planning passed under OAuth.");
+  console.log("Local MCP passed project sizing, resize receipts after refresh, select replay, cancellation, portable round-trip and plot planning.");
 });
 
 await writeVerifyMarker(import.meta.url);

@@ -5,7 +5,7 @@ import { readFile, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { basename, join } from "node:path";
 import { decodeJavaStructure } from "../../packages/schematic/src/java-structure.ts";
-import { authorizeWorkspace, button, expect, saved, withStudioBrowser } from "./browser-harness.mjs";
+import { localWorkspace, button, expect, saved, withStudioBrowser } from "./browser-harness.mjs";
 import { assertCatalogResult, box, examples, exerciseConstruction, findExamples, guards, marker, modelBlock,
   nbtStates, operationBlocks, operationsFor, programBlocks, programFor, readPlaced, returnedStates,
   staleModelBlock, verifyCreateArchive, verifyNoCreate, writeBox } from "./create-agent-fixture.mjs";
@@ -147,7 +147,7 @@ await withStudioBrowser(async (browser, base) => {
     const page = await session.newPage();
     await page.goto(base);
     await saved(page);
-    const initial = await authorizeWorkspace(page, base, await page.locator("h1").textContent());
+    const initial = await localWorkspace(page, base, await page.locator("h1").textContent());
     const old = await initial.read("scene_state");
     await initial.read("domain_call", { domain: "project", action: "create", args: { opId: crypto.randomUUID(), guards: guards(old), name: title } });
     await expect(page.getByRole("heading", { name: title, exact: true })).toBeVisible();
@@ -172,7 +172,7 @@ await withStudioBrowser(async (browser, base) => {
 
     await page.reload();
     await saved(page);
-    const reopened = await authorizeWorkspace(page, base, title);
+    const reopened = await localWorkspace(page, base, title);
     const persisted = await readPlaced(reopened, placed);
     assert.deepEqual(persisted.cells, redone.cells);
     assert.equal(persisted.state.projectId, redone.state.projectId);
@@ -197,12 +197,12 @@ await withStudioBrowser(async (browser, base) => {
     await button(page, "作为新工程打开").click();
     await saved(page);
     const importedTitle = await page.locator("h1").textContent();
-    const reimported = await authorizeWorkspace(page, base, importedTitle);
+    const reimported = await localWorkspace(page, base, importedTitle);
     const imported = await reimported.read("scene_state");
     const region = await reimported.read("scene_read_blocks", { revision: imported.revision, box: box({ x: 0, y: 0, z: 0 }, { x: imported.size.x - 1, y: imported.size.y - 1, z: imported.size.z - 1 }) });
     assert.notEqual(imported.projectId, snapshot.state.projectId);
     assert.deepEqual(returnedStates(region.blocks), returnedStates(snapshot.cells));
-    console.log("Create 6.0.8 Chrome OAuth MCP + HTTP model passed: multilingual catalog and family, both construction flows, atomic rejection, undo/redo and reload, replacement invalidation and .nbt round-trip.");
+    console.log("Create 6.0.8 Chrome local MCP + HTTP model passed: multilingual catalog and family, both construction flows, atomic rejection, undo/redo and reload, replacement invalidation and .nbt round-trip.");
   } finally { await session.close(); }
 });
 
