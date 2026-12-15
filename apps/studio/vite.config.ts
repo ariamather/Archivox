@@ -2,7 +2,7 @@ import { fileURLToPath } from "node:url";
 import { defineConfig, type Plugin } from "vite";
 
 const fullCatalog = /\/apps\/relay\/(?:generated\/(?!workflow-(?:host|limits)\.json(?:$|\?)).+|catalog\/.*|catalog\.(?:json|mjs)|(?:tools|schema|image-result)\.mjs)(?:$|\?)/;
-const agentHost = /\/apps\/studio\/src\/(?:agent\/router\/.*|agent\/AgentConnections\.tsx|agent(?:(?:Workflow)?Provider|EditCandidates|Operations|ProjectOperations|Programs(?:Storage|Upload)?)\.ts)(?:$|\?)/;
+const agentHost = /\/apps\/studio\/src\/(?:agent\/router\/.*|agent\/(?:AgentConnections|LocalMcpPanel|WebOAuthPanel)\.tsx|agent\/useRelayConnection\.ts|agent(?:Relay(?:Calls|Delivery)?|(?:Workflow)?Provider|EditCandidates|Operations|ProjectOperations|Programs(?:Storage|Upload)?)\.ts)(?:$|\?)/;
 const threeSource = /(?:^|\/node_modules\/)three(?:\/|$)/;
 const reactSource = /\/node_modules\/(react|react-dom)\//;
 const viewportOnly = /\/(?:WorkflowReplicationViewport\.tsx|WorkflowShellSection\.tsx|workflowReplicationCameraFit\.ts|workflowGuideOverlay\.ts)(?:$|\?)/;

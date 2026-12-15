@@ -1,45 +1,60 @@
 import type { ScopedEditContext } from "../../../../../packages/agent-tools/src/index.ts";
 import { isWorkflowObject } from "../../../../../packages/core/src/workflowGeometry.ts";
+import type { RelayCallTransfer } from "../../agentRelayCalls.ts";
 import type { BuildContext } from "../../buildContext.ts";
 import type { BindingHost, CallIntent, PairedRelay, RelayHandoff, RouteModel, ToolCall, Workspace } from "./types.ts";
-
-export function relayFor(relay: PairedRelay | null, owner: string) {
-  return relay?.id === owner ? relay : undefined;
-}
 
 export function sessionMounted(host: Pick<BindingHost, "mounted" | "readLatest">, session: string) {
   return host.mounted() && host.readLatest().session === session;
 }
 
-export function bindCall(host: BindingHost, owner: string, intent: CallIntent, requestSignal?: AbortSignal): ToolCall {
+export function operationWindowId(session: string, relay?: Pick<PairedRelay, "mountId">) {
+  return relay?.mountId ? JSON.stringify([session, relay.mountId]) : session;
+}
+
+function assertRelay(host: BindingHost, relay: PairedRelay | undefined, workspace: Workspace) {
+  if (!relay || host.readRelay() !== relay || relay.controller.signal.aborted) {
+    throw new Error("MCP 连接已结束，请重新连接。");
+  }
+  if (relay.binding.session !== workspace.session || relay.binding.projectId !== workspace.model.buildContext.projectId) {
+    throw new Error("工程已切换，请重新连接。");
+  }
+}
+
+export function bindCall(host: BindingHost, source: string | PairedRelay, intent: CallIntent, requestSignal?: AbortSignal,
+  transport?: RelayCallTransfer): ToolCall {
   const workspace = host.readLatest();
   const { session } = workspace;
-  const local = owner === host.providerOwner;
-  const relay = relayFor(host.readRelay(), owner);
+  const local = source === host.providerOwner;
+  const relay = typeof source === "string" ? undefined : source;
+  if (!local) assertRelay(host, relay, workspace);
+  const owner = relay?.id ?? host.providerOwner;
   const ownerSignal = local ? host.providerSignal() : relay?.controller.signal;
   const signal = requestSignal && ownerSignal && requestSignal !== ownerSignal
     ? AbortSignal.any([requestSignal, ownerSignal]) : requestSignal ?? ownerSignal;
+  signal?.throwIfAborted();
   let transfer: NonNullable<RelayHandoff["current"]> | undefined;
 
   function verify() {
     signal?.throwIfAborted();
-    const current = host.readLatest();
     if (!sessionMounted(host, session)) throw new Error("工程已切换，请重新连接。");
-    if (!local && (!relay || host.readRelay() !== relay)) throw new Error("配对已结束，请重新连接。");
+    const current = host.readLatest();
+    if (!local) assertRelay(host, relay, current);
     return current;
   }
 
   function transferTo(target: string) {
     verify();
     if (!relay) return;
+    transport?.begin();
     transfer = { target, connection: relay };
     workspace.relayHandoff.current = transfer;
   }
 
   function cancelTransfer() {
-    if (!transfer || workspace.relayHandoff.current !== transfer) return;
+    if (!transfer || transfer.adoptedSession || workspace.relayHandoff.current !== transfer) return;
     workspace.relayHandoff.current = null;
-    if (host.readRelay() !== transfer.connection) transfer.connection.controller.abort();
+    transport?.cancel();
   }
 
   function transferred() {
@@ -52,7 +67,8 @@ export function bindCall(host: BindingHost, owner: string, intent: CallIntent, r
     return true;
   }
 
-  return { owner, local, session, signal, intent, verify, transferTo, cancelTransfer, transferred };
+  return { owner, local, session, connection: relay, operationWindowId: operationWindowId(session, relay),
+    signal, intent, verify, transferTo, cancelTransfer, transferred };
 }
 
 export function context(call: ToolCall) {

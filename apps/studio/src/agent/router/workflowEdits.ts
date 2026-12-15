@@ -43,14 +43,14 @@ export async function runKeyedWorkflow(call: ToolCall, name: MutationName, input
   const runStep = name === "workflow.step" ? () => {
     if (call.verify().model.buildContext.finished) throw editError("collaboration_finished", "Wait for a new user request.");
     return invoke(name, args, caller, call.signal, call.owner, mutationFor({ key, digest: digest!,
-      receipt: { opId, projectId, action: name, status: "unknown", replayed: false } }), call.session);
+      receipt: { opId, projectId, action: name, status: "unknown", replayed: false } }), call.operationWindowId);
   } : undefined;
   return runAgentOperation(authority, { opId, action: actions[name], args: input, digest }, async operation => {
     const live = call.verify().model.buildContext;
     checkEditGuards(guards, { projectId, revision: live.revision, contextRevision: live.contextRevision });
     if (live.finished) throw editError("collaboration_finished", "Wait for a new user request.");
     const mutation = mutationFor(operation);
-    const result = await invoke(name, args, caller, call.signal, call.owner, mutation, call.session);
+    const result = await invoke(name, args, caller, call.signal, call.owner, mutation, call.operationWindowId);
     const saved = { ...mutation.operation.receipt, scope: result.error ? "session" : "durable",
       status: result.error ? "declined" : "committed", after: typeof result.revision === "number" ? result.revision : undefined } as const;
     return { result, receipt: saved };

@@ -1,12 +1,12 @@
 import type { RetainDeliveryCheck } from "../../agentRelayDelivery.ts";
 import { routeSource, type ReadPin } from "./readBinding.ts";
 import type { ToolLeaf } from "../../../../relay/catalog.mjs";
-import type { AgentRelayDispatch } from "../../agentRelay.ts";
+import type { AgentRelayDispatch, RelayCallTransfer } from "../../agentRelayCalls.ts";
 import { checkCapture, inheritCaptureDeadline } from "../../agentCapture.ts";
 import { bindings } from "./bindings.ts";
 import { bindCall, matchesBuild } from "./scope.ts";
 import { isWorkflowAction, resolveCall, type ResolvedCall } from "./resolve.ts";
-import type { BindingHost, DispatchContext } from "./types.ts";
+import type { BindingHost, DispatchContext, PairedRelay } from "./types.ts";
 
 const finishedError = { code: "collaboration_finished", message: "The user finished collaboration. Wait for a new user request." };
 
@@ -63,16 +63,16 @@ function deliver(resolved: ResolvedCall, result: unknown) {
   return decorate(resolved, result);
 }
 
-function bindRelayCall(host: BindingHost, owner: string, name: unknown, signal: AbortSignal) {
-  const call = bindCall(host, owner, { kind: "mcp" }, signal);
+function bindRelayCall(host: BindingHost, connection: PairedRelay, name: unknown, signal: AbortSignal, transfer?: RelayCallTransfer) {
+  const call = bindCall(host, connection, { kind: "mcp" }, signal, transfer);
   if (name !== "scene_render") return call;
   inheritCaptureDeadline(signal, call.signal);
   return { ...call, verify() { checkCapture(call.signal); return call.verify(); } };
 }
 
-export function relayDispatch(host: BindingHost, router: DispatchContext, owner: string): AgentRelayDispatch {
-  return async (name, args, signal, retain) => {
-    const call = bindRelayCall(host, owner, name, signal);
+export function relayDispatch(host: BindingHost, router: DispatchContext, connection: PairedRelay): AgentRelayDispatch {
+  return async (name, args, signal, retain, transfer) => {
+    const call = bindRelayCall(host, connection, name, signal, transfer);
     return dispatch(router, resolveCall(call, name, args), retain);
   };
 }

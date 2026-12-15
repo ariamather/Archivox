@@ -2,11 +2,16 @@ use std::io::{self, BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
 use std::sync::{mpsc, Arc, Condvar, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, Manager, State};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
 use tokio::sync::oneshot;
 
 const RELAY_PORT: u16 = 4189;
+const HEALTH_CONNECT_TIMEOUT: Duration = Duration::from_millis(3_500);
+const HEALTH_READ_TIMEOUT: Duration = Duration::from_millis(400);
+const MAX_HEALTH_RESPONSE: u64 = 8_192;
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(6);
 const CANDIDATE_REAP_TIMEOUT: Duration = Duration::from_secs(1);
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(2);
@@ -82,12 +87,13 @@ impl RelayStarter {
                 return Err("本机 MCP 中继正在启动。请重试。".into());
             }
         }
-        let client = health_client()?;
-        let base = format!("http://127.0.0.1:{port}");
-        if ready(&client, &base).await {
-            return self.check_shutdown();
+        match wait_for_draining(port).await {
+            Probe::Ready => return self.check_shutdown(),
+            Probe::NoListener => {}
+            probe => return Err(probe_error(probe, port)),
         }
 
+        self.check_shutdown()?;
         let launched = self.spawn(make_command()?, port)?;
         let startup = tokio::time::timeout(self.startup_timeout + CANDIDATE_REAP_TIMEOUT, launched)
             .await
@@ -96,13 +102,15 @@ impl RelayStarter {
 
         // Check health after our child confirmed its bind or was reaped. In the
         // latter case another relay can have won the bind race.
-        let healthy = ready(&client, &base).await;
+        let probe = wait_for_draining(port).await;
         let state = self.lifecycle.state.lock().unwrap();
         if state.shutting_down {
             return Err(SHUTTING_DOWN.into());
         }
-        if healthy {
-            return Ok(());
+        match probe {
+            Probe::Ready => return Ok(()),
+            Probe::NoListener => {}
+            _ => return Err(probe_error(probe, port)),
         }
 
         let message = format!("中继启动失败。请检查 Node.js 版本及本机端口 {port} 是否被占用。");
@@ -291,26 +299,102 @@ fn exit_description(exit: &io::Result<ExitStatus>) -> String {
     }
 }
 
-fn health_client() -> Result<reqwest::Client, String> {
-    reqwest::Client::builder()
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_millis(400))
-        .build()
-        .map_err(|_| "无法检查本机中继。".into())
+#[derive(Debug, PartialEq, Eq)]
+enum Probe {
+    NoListener,
+    Ready,
+    Draining,
+    Incompatible,
+    Timeout,
 }
 
-async fn ready(client: &reqwest::Client, base: &str) -> bool {
-    let Ok(response) = client.get(format!("{base}/health")).send().await else {
-        return false;
-    };
-    if !response.status().is_success() {
-        return false;
+fn classify_health(health: serde_json::Value) -> Probe {
+    use serde_json::json;
+    if health.as_object().map(|fields| fields.len()) != Some(6)
+        || health["ok"] != json!(true)
+        || health["service"] != "voxel-studio-relay"
+        || health["protocol"].as_u64() != Some(2)
+        || health["mode"] != "local"
+        || health["surface"] != "standalone"
+    {
+        return Probe::Incompatible;
     }
-    let Ok(health) = response.json::<serde_json::Value>().await else {
-        return false;
+    match health["accepting"].as_bool() {
+        Some(true) => Probe::Ready,
+        Some(false) => Probe::Draining,
+        None => Probe::Incompatible,
+    }
+}
+
+fn parse_health_response(bytes: &[u8]) -> Probe {
+    let Some(split) = bytes.windows(4).position(|window| window == b"\r\n\r\n") else {
+        return Probe::Incompatible;
     };
-    health.get("service").and_then(|value| value.as_str()) == Some("voxel-studio-relay")
+    let head = &bytes[..split];
+    let status_line = head
+        .windows(2)
+        .position(|window| window == b"\r\n")
+        .map_or(head, |end| &head[..end]);
+    let status_ok = status_line == b"HTTP/1.1 200"
+        || status_line.starts_with(b"HTTP/1.1 200 ")
+        || status_line == b"HTTP/1.0 200"
+        || status_line.starts_with(b"HTTP/1.0 200 ");
+    if !status_ok {
+        return Probe::Incompatible;
+    }
+    match serde_json::from_slice(&bytes[split + 4..]) {
+        Ok(health) => classify_health(health),
+        Err(_) => Probe::Incompatible,
+    }
+}
+
+async fn ready(port: u16) -> Probe {
+    let mut stream = match tokio::time::timeout(
+        HEALTH_CONNECT_TIMEOUT,
+        TcpStream::connect(("127.0.0.1", port)),
+    )
+    .await
+    {
+        Ok(Ok(stream)) => stream,
+        Ok(Err(error)) if error.kind() == io::ErrorKind::ConnectionRefused => {
+            return Probe::NoListener;
+        }
+        Ok(Err(_)) => return Probe::Incompatible,
+        Err(_) => return Probe::Timeout,
+    };
+    let request = format!("GET /health HTTP/1.0\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n");
+    match tokio::time::timeout(HEALTH_READ_TIMEOUT, async {
+        stream.write_all(request.as_bytes()).await?;
+        let mut response = Vec::new();
+        stream.take(MAX_HEALTH_RESPONSE).read_to_end(&mut response).await?;
+        Ok::<_, io::Error>(response)
+    })
+    .await
+    {
+        Ok(Ok(bytes)) => parse_health_response(&bytes),
+        Ok(Err(_)) => Probe::Incompatible,
+        Err(_) => Probe::Timeout,
+    }
+}
+
+async fn wait_for_draining(port: u16) -> Probe {
+    let deadline = Instant::now() + Duration::from_millis(1_200);
+    loop {
+        let probe = ready(port).await;
+        if probe != Probe::Draining || Instant::now() >= deadline {
+            return probe;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+fn probe_error(probe: Probe, port: u16) -> String {
+    match probe {
+        Probe::Incompatible => format!("端口 {port} 上的服务与本机 MCP 中继不兼容。请退出旧服务或升级。"),
+        Probe::Draining => format!("端口 {port} 上的本机 MCP 中继正在退出。请重试。"),
+        Probe::Timeout => format!("检查端口 {port} 上的本机 MCP 中继超时。请重试。"),
+        _ => unreachable!("only failed probes are reported"),
+    }
 }
 
 fn node_path() -> Option<PathBuf> {

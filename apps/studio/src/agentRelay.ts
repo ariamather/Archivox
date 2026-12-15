@@ -1,435 +1,353 @@
-import { RelayResultDelivery, relayToolError, type RetainDeliveryCheck } from "./agentRelayDelivery.ts";
-import { getNativeBridge } from "./nativeBridge.ts";
-import { awaitCapture, captureDeadline, captureSignal, captureStopped, checkCapture } from "./agentCapture.ts";
+import { awaitCapture } from "./agentCapture.ts";
+import { createRelayCalls, futureDeadline, type AgentRelayDispatch, type RelayCall } from "./agentRelayCalls.ts";
+import { RelayProtocolError, type RelayEndpoint, type RelayMode } from "./agentRelayEndpoint.ts";
 
-export const agentRelayHosted = typeof document !== "undefined" && document.querySelector('meta[name="voxel-relay"]')?.getAttribute("content") === "same-origin";
-const relayBase = agentRelayHosted ? location.origin : "http://127.0.0.1:4189";
-export const agentRelayMcpUrl = `${relayBase}/mcp`;
-
-export function agentRelayAvailable() {
-  const { protocol, hostname } = location;
-  if (protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(hostname)) return true;
-  if (protocol === "https:" && agentRelayHosted) return true;
-  return Boolean(getNativeBridge()) && (protocol === "tauri:" && hostname === "localhost" ||
-    protocol === "https:" && hostname === "tauri.localhost");
-}
-
-export type AgentRelayDispatch = (name: unknown, args: unknown, signal: AbortSignal, retain?: RetainDeliveryCheck) => Promise<unknown>;
-export type AgentRelayAuthMode = "direct" | "oauth";
-type OAuthRegistration = { authMode: "oauth"; code: string; expiresAt: number };
-export type DirectRegistration = { authMode: "direct"; claimBy: number; expiresAt: number };
-type Registration = OAuthRegistration | DirectRegistration;
-
+export type { AgentRelayDispatch } from "./agentRelayCalls.ts";
+export type RelayClose = (() => Promise<boolean>) & { wake?: () => void };
+export type RelayOccupancy = { id: string; retryAt: number };
 export type AgentRelayStatus =
-  | { state: "connecting" | "closed" }
-  | ({ state: "waiting" } & Registration)
+  | { state: "connecting" | "closed" | "retrying" | "lost" }
+  | { state: "ready"; leaseUntil: number }
+  | { state: "waiting"; code: string; expiresAt: number }
   | { state: "connected"; expiresAt: number }
-  | { state: "reconnecting"; expiresAt: number; claimBy?: number }
-  | { state: "error"; error: string };
+  | { state: "reconnecting"; expiresAt: number; code?: string }
+  | { state: "occupied"; occupancy?: RelayOccupancy }
+  | { state: "error"; error: string; retryable?: boolean };
 
-interface RelayOptions {
+type ProjectBinding = { projectId: string; projectTitle: string };
+type Registration = { mode: "local"; status: "connected"; leaseUntil: number } |
+  { mode: "oauth"; code: string; expiresAt: number };
+type Poll = { status: "connected" | "waiting"; expiresAt?: number; call?: RelayCall; startBy?: number; finishBy?: number };
+type RelayOptions = ProjectBinding & {
+  endpoint: RelayEndpoint;
+  expectedMode: RelayMode;
   sessionId: string;
-  projectId: string;
-  projectTitle: string;
-  authMode: AgentRelayAuthMode;
+  recheckOccupancyId?: string;
+  readBinding: () => ProjectBinding;
   dispatch: AgentRelayDispatch;
   onStatus: (status: AgentRelayStatus) => void;
-  onDirectGrant: (token: string, registration: DirectRegistration) => void;
-  signal?: AbortSignal;
-}
-
-interface Call {
-  id: string;
-  name: unknown;
-  args: unknown;
-}
-
-interface Poll {
-  status: "waiting" | "connected";
-  expiresAt?: number;
-  call?: Call;
-  startBy?: number;
-  finishBy?: number;
-}
-
-type PendingCall = {
-  delivery: RelayResultDelivery;
-  result: Promise<unknown>;
-  sending: boolean;
+  onTransferComplete?: () => void;
   signal: AbortSignal;
-  dispose?: () => void;
 };
-type CancelledCall = { finishBy: number; retryRead: boolean };
-type CallEntry = PendingCall | CancelledCall | null;
-type RenderDeadline = ReturnType<typeof captureDeadline> & { at: number };
 
-function futureDeadline(at?: number): at is number {
-  return typeof at === "number" && Number.isFinite(at) && Date.now() < at;
+function invalidResponse() {
+  return new RelayProtocolError("中继响应与 Studio 协议不匹配，请检查版本与工程绑定。");
 }
 
-function disposableCall(entry: CallEntry) {
-  if (entry === null) return true;
-  if ("finishBy" in entry) return !futureDeadline(entry.finishBy);
-  return !entry.sending && !entry.dispose;
+function parseRegistration(data: Registration, mode: RelayMode) {
+  if (!data || data.mode !== mode || Object.keys(data).length !== 3) throw invalidResponse();
+  if (data.mode === "local" && data.status === "connected" && futureDeadline(data.leaseUntil)) return data;
+  if (data.mode === "oauth" && /^[0-9A-F]{5}-[0-9A-F]{5}$/.test(data.code) && futureDeadline(data.expiresAt)) return data;
+  throw invalidResponse();
 }
 
-const requestTimeout = (ms: number, signal?: AbortSignal) => signal
-  ? captureSignal(signal, AbortSignal.timeout(ms))
-  : AbortSignal.timeout(ms);
+function retryablePoll(status: number, code?: string) {
+  return status >= 500 || status === 429 || status === 409 && code === "poll_in_progress";
+}
 
-class RelayResponseError extends Error {
-  constructor(readonly status: number, readonly code?: string) {
-    super(`Studio 中继请求失败（${status}）。`);
+function parseOccupancy(data: { occupancyId?: unknown; retryAfterMs?: unknown }): RelayOccupancy | undefined {
+  const { occupancyId, retryAfterMs } = data;
+  if (typeof occupancyId === "string" && /^[a-f0-9-]{36}$/i.test(occupancyId) &&
+      typeof retryAfterMs === "number" && Number.isSafeInteger(retryAfterMs) && retryAfterMs >= 0 && retryAfterMs <= 35_000) {
+    return { id: occupancyId, retryAt: Date.now() + retryAfterMs };
   }
 }
 
-async function request(path: string, body: object, signal?: AbortSignal, keepalive = false, headers?: Record<string, string>) {
-  const payload = JSON.stringify(body);
-  checkCapture(signal);
-  const response = await fetch(`${relayBase}/studio/${path}`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", ...headers },
-    body: payload,
-    cache: "no-store",
-    redirect: "error",
-    signal,
-    keepalive,
+function statusError(error: unknown, mode: RelayMode): AgentRelayStatus {
+  if (error instanceof RelayProtocolError) return { state: "error", error: error.message };
+  return mode === "local" ? { state: "lost" }
+    : { state: "error", error: "中继连接已结束，请重新生成配对码。", retryable: true };
+}
+
+function positiveTimestamp(at: unknown): at is number {
+  return typeof at === "number" && Number.isSafeInteger(at) && at > 0;
+}
+
+function verifyPoll(item: Poll, mode: RelayMode, until: number) {
+  if (!item || !positiveTimestamp(until)) throw invalidResponse();
+  if (mode === "local" && (item.status !== "connected" || "expiresAt" in item)) throw invalidResponse();
+  if (mode === "oauth" && item.status !== "waiting" && item.status !== "connected") throw invalidResponse();
+  if (item.call && (typeof item.call.id !== "string" || !Number.isSafeInteger(item.startBy) ||
+      item.call.name === "scene_render" && !Number.isSafeInteger(item.finishBy))) throw invalidResponse();
+}
+
+function postStudio(endpoint: RelayEndpoint, path: string, body: object, signal: AbortSignal,
+  headers?: Record<string, string>, keepalive = false) {
+  signal.throwIfAborted();
+  return fetch(`${endpoint.base}/studio/${path}`, {
+    method: "POST", headers: { "Content-Type": "application/json", ...headers }, body: JSON.stringify(body),
+    cache: "no-store", redirect: "error", signal, keepalive,
   });
-  if (!response.ok) {
-    const conflict = response.status === 409 ? await response.json().catch(() => null) : null;
-    signal?.throwIfAborted();
-    throw new RelayResponseError(response.status, conflict?.error);
-  }
-  return response;
 }
 
-export function connectAgentRelay(options: RelayOptions): () => Promise<boolean> {
-  const { sessionId, projectId, projectTitle, authMode, dispatch, onStatus, onDirectGrant, signal } = options;
+export function connectAgentRelay(options: RelayOptions): RelayClose {
+  const { endpoint, expectedMode, sessionId, recheckOccupancyId, signal } = options;
   const lease = crypto.randomUUID();
   const stopped = new AbortController();
-  let renderLease: ReturnType<typeof captureDeadline> | undefined;
-  // A null entry acknowledges a call without retaining its result promise.
-  const calls = new Map<string, CallEntry>();
+  const life = stopped.signal;
+  let leaseUntil = 0;
+  let grantExpiresAt: number | undefined;
   let expiry: ReturnType<typeof setTimeout> | undefined;
   let wakePoll: (() => void) | undefined;
-  let registrationRequest: Promise<void> | undefined;
+  let inFlightPoll: AbortController | undefined;
+  let switchPost: Promise<void> | undefined;
+  let releaseSwitchPost: (() => void) | undefined;
   let registrationFinished = false;
+  let registrationRejected = false;
+  let registrationRequest: Promise<void> | undefined;
   let closeRequest: Promise<boolean> | undefined;
   let closeConfirmed = false;
-  let grantExpiresAt: number | undefined;
-  let directExpiresAt: number | undefined;
-  let lastState: AgentRelayStatus["state"] = "connecting";
-  const retryHelp = authMode === "oauth" ? "请重新生成配对码。" : "请重新授权直连。";
+  let awaitingNewBinding = false;
+  let serverBinding = { projectId: options.projectId, projectTitle: options.projectTitle };
+  const calls = createRelayCalls({
+    signal: life, dispatch: options.dispatch, post: postResult,
+    onLost: () => finish(statusError(undefined, expectedMode)),
+    validateTransfer, confirmTransfer,
+  });
 
-  function tell(status: AgentRelayStatus) {
-    lastState = status.state;
-    onStatus(status);
+  function request(path: string, body: object, timeout: number, owner?: AbortSignal, headers?: Record<string, string>) {
+    const clock = AbortSignal.timeout(timeout);
+    return postStudio(endpoint, path, { lease, ...body }, owner ? AbortSignal.any([owner, clock]) : clock, headers, path === "close");
   }
 
-  async function requestClose(registrationFinished: boolean) {
+  async function requestClose(finished: boolean) {
     try {
-      return (await request("close", { lease }, requestTimeout(4_000), true)).status === 204;
-    } catch (error) {
-      return registrationFinished && error instanceof RelayResponseError && error.status === 410;
+      const response = await request("close", {}, 4_000);
+      void response.body?.cancel().catch(() => {});
+      const { status } = response;
+      return status === 204 || (status === 410 && finished);
+    } catch {
+      return false;
     }
   }
 
   function revokeLease(): Promise<boolean> {
-    const pendingRegistration = registrationRequest;
-    if (closeConfirmed || !pendingRegistration) return Promise.resolve(true);
-    closeRequest ??= (async () => {
-      // Send immediately for pagehide. If it raced ahead of registration, close again afterward.
-      const finished = registrationFinished;
-      closeConfirmed = await requestClose(finished);
-      if (!closeConfirmed && !finished) {
-        await pendingRegistration;
-        closeConfirmed = await requestClose(true);
-      }
-      return closeConfirmed;
-    })().finally(() => { closeRequest = undefined; });
+    if (closeConfirmed || registrationRejected || !registrationRequest) return Promise.resolve(true);
+    closeRequest ??= revoke().finally(() => { closeRequest = undefined; });
     return closeRequest;
   }
 
-  function stop(status: AgentRelayStatus, revoke = false) {
-    if (stopped.signal.aborted) return;
-    clearTimeout(expiry);
+  async function revoke() {
+    const finished = registrationFinished;
+    closeConfirmed = await requestClose(finished);
+    if (!closeConfirmed && !finished) {
+      await registrationRequest;
+      closeConfirmed = registrationRejected || await requestClose(true);
+    }
+    return closeConfirmed;
+  }
+
+  function finish(status: AgentRelayStatus) {
+    if (life.aborted) return;
     stopped.abort();
-    clearCalls();
+    clearTimeout(expiry);
     wakePoll?.();
-    signal?.removeEventListener("abort", close);
-    window.removeEventListener("pagehide", close);
-    document.removeEventListener("visibilitychange", onVisibilityChange);
-    if (revoke) void revokeLease();
-    else closeConfirmed = true;
-    tell(status);
+    releaseSwitchPost?.();
+    calls.clear();
+    signal.removeEventListener("abort", close);
+    window.removeEventListener("online", wake);
+    document.removeEventListener("visibilitychange", wakeVisible);
+    options.onStatus(status);
   }
 
   function close() {
-    stop({ state: "closed" }, true);
+    finish({ state: "closed" });
     return revokeLease();
   }
 
-  function checkStopped() {
-    const deadline = grantExpiresAt ?? directExpiresAt;
-    if (deadline !== undefined && Date.now() >= deadline) {
-      stop({ state: "error", error: `连接授权已到期。${retryHelp}` });
+  function checkExpiry() {
+    const deadline = expectedMode === "local" ? leaseUntil : grantExpiresAt;
+    if (deadline && Date.now() >= deadline) {
+      finish(expectedMode === "local" ? { state: "lost" }
+        : { state: "error", error: "连接授权已到期，请重新生成配对码。", retryable: true });
     }
-    return stopped.signal.aborted;
+    return life.aborted;
   }
 
-  function onVisibilityChange() {
-    if (document.visibilityState === "visible" && !checkStopped()) wakePoll?.();
-  }
-
-  function scheduleExpiry(at: number, action: () => void) {
+  function scheduleExpiry(until: number) {
     clearTimeout(expiry);
-    expiry = setTimeout(action, Math.max(0, at - Date.now()));
+    expiry = setTimeout(checkExpiry, Math.max(0, until - Date.now()));
   }
 
-  function waitToPoll(delay: number) {
+  function wake() {
+    if (!checkExpiry()) wakePoll?.();
+  }
+
+  function wakeVisible() {
+    if (document.visibilityState === "visible") wake();
+  }
+
+  function pausePoll(delay: number) {
     return new Promise<void>(resolve => {
-      const timer = setTimeout(wake, delay);
-      function wake() {
+      const timer = setTimeout(resume, delay);
+      function resume() {
         clearTimeout(timer);
         wakePoll = undefined;
         resolve();
       }
-      wakePoll = wake;
+      wakePoll = resume;
     });
   }
 
-  async function sendResult(call: Call, signal: AbortSignal, delivery: RelayResultDelivery, startBy?: number) {
-    const result = await Promise.resolve().then(() => {
-      if (checkStopped()) return null;
-      // A response may have arrived while the browser was suspended.
-      if (startBy !== undefined && !futureDeadline(startBy)) {
-        return { error: { code: "studio_timeout", message: "工作台工具调用已超时。" } };
-      }
-      checkCapture(signal);
-      return dispatch(call.name, call.args, signal, delivery.retain);
-    }).catch(relayToolError);
-    return result ?? null;
+  async function postResult(id: string, result: unknown, owner: AbortSignal) {
+    if (checkExpiry()) return 410;
+    if (calls.isTransfer(id) && !switchPost) {
+      switchPost = new Promise<void>(resolve => { releaseSwitchPost = resolve; });
+      inFlightPoll?.abort();
+      wakePoll?.();
+    }
+    const headers = { "X-Voxel-Lease": lease, "X-Voxel-Call": id };
+    const response = await request("result", { id, result }, 45_000, owner, headers);
+    void response.body?.cancel().catch(() => {});
+    if (response.status === 400 || response.status === 403) finish(statusError(invalidResponse(), expectedMode));
+    return response.status;
   }
 
-  function acknowledge(id: string, entry: PendingCall) {
-    entry.dispose?.();
-    if (!stopped.signal.aborted) calls.set(id, null);
+  function validateTransfer(value: unknown) {
+    const result = value as { switched?: unknown; projectId?: unknown; name?: unknown } | null;
+    const { projectId } = options.readBinding();
+    return result?.switched === true && result.projectId === projectId && typeof result.name === "string";
   }
 
-  function cancelAttempt(call: Call, entry: PendingCall, deadline: RenderDeadline) {
-    entry.dispose?.();
-    if (calls.get(call.id) !== entry) return;
-    // A local lease lapse can precede receipt of a timely renewal. Only reads may restart on redelivery.
-    const retryRead = !deadline.signal.aborted && call.name === "scene_render" &&
-      (call.args as { download?: unknown } | null)?.download !== true;
-    calls.set(call.id, { finishBy: deadline.at, retryRead });
+  function confirmTransfer() {
+    serverBinding = options.readBinding();
+    awaitingNewBinding = true;
+    releaseSwitchPost?.();
+    switchPost = undefined;
+    releaseSwitchPost = undefined;
+    options.onTransferComplete?.();
   }
 
-  function clearCalls() {
-    renderLease?.dispose();
-    for (const entry of calls.values()) releaseCall(entry);
-    calls.clear();
+  function pollBinding() {
+    if (calls.transferring) return {};
+    const { projectId, projectTitle } = options.readBinding();
+    if (projectId !== serverBinding.projectId) throw invalidResponse();
+    return { projectId, projectTitle };
   }
 
-  function releaseCall(entry: CallEntry) {
-    if (entry && "result" in entry) entry.dispose?.();
+  function applyPoll(item: Poll, until: number, deliver: boolean) {
+    verifyPoll(item, expectedMode, until);
+    if (expectedMode === "local") {
+      leaseUntil = until;
+      if (checkExpiry()) return;
+      scheduleExpiry(until);
+      options.onStatus({ state: "ready", leaseUntil });
+    } else if (item.status === "connected") {
+      if (!positiveTimestamp(item.expiresAt)) throw invalidResponse();
+      grantExpiresAt = item.expiresAt;
+      if (checkExpiry()) return;
+      scheduleExpiry(grantExpiresAt);
+      options.onStatus({ state: "connected", expiresAt: grantExpiresAt });
+    } else if (grantExpiresAt !== undefined) throw invalidResponse();
+    // An OAuth grant can survive the poll lease, but calls from that lease have expired.
+    if (!futureDeadline(until) || checkExpiry()) return;
+    calls.renew(until);
+    if (deliver && item.call && item.status === "connected") calls.receive(item.call, item.startBy!, item.finishBy);
   }
 
-  function startCall(call: Call, startBy?: number, finishBy?: number) {
-    const deadline = finishBy === undefined ? undefined : { at: finishBy, ...captureDeadline(finishBy) };
-    const signal = deadline ? renderSignal(deadline.signal) : stopped.signal;
-    const delivery = new RelayResultDelivery();
-    const entry: PendingCall = { delivery, result: sendResult(call, signal, delivery, startBy), sending: false, signal };
-    calls.set(call.id, entry);
-    watchDeadline(call, entry, deadline);
-    return entry;
-  }
-
-  function refreshRenderLease(response: Response) {
-    const until = Number(response.headers.get("X-Voxel-Lease-Until"));
-    if (!Number.isSafeInteger(until) || until <= 0) return;
-    if (renderLease?.renew(until)) return;
-    renderLease?.dispose();
-    renderLease = captureDeadline(until, "工作台中继连接已超时。");
-  }
-
-  function renderSignal(deadline: AbortSignal) {
-    return captureSignal(captureSignal(deadline, renderLease?.signal), stopped.signal)!;
-  }
-
-  function watchDeadline(call: Call, entry: PendingCall, deadline?: RenderDeadline) {
-    if (!deadline) return;
-    const abort = () => cancelAttempt(call, entry, deadline);
-    entry.signal.addEventListener("abort", abort, { once: true });
-    entry.dispose = () => {
-      entry.signal.removeEventListener("abort", abort);
-      deadline.dispose();
-    };
-    if (entry.signal.aborted) abort();
-  }
-
-  function canRetry(entry: CancelledCall, startBy?: number) {
-    return entry.retryRead && futureDeadline(entry.finishBy) && futureDeadline(startBy) &&
-      renderLease !== undefined && !captureStopped(renderLease.signal);
-  }
-
-  function attemptForDelivery(call: Call, startBy?: number, finishBy?: number) {
-    const entry = calls.get(call.id);
-    if (entry === null) return;
-    if (entry === undefined) return startCall(call, startBy, finishBy);
-    if ("result" in entry) return entry;
-    if (canRetry(entry, startBy)) return startCall(call, startBy, entry.finishBy);
-  }
-
-  function handleCall(call: Call, startBy?: number, finishBy?: number) {
-    const entry = attemptForDelivery(call, startBy, finishBy);
-    if (!entry || entry.sending) return;
-    entry.sending = true;
-    void answer(call.id, entry);
-  }
-
-  function canAnswer(id: string, entry: PendingCall) {
-    checkStopped();
-    return calls.get(id) === entry && !captureStopped(entry.signal);
-  }
-
-  async function postResult(id: string, value: unknown, signal: AbortSignal, headers: Record<string, string>) {
-    const response = await request("result", { lease, id, result: value }, requestTimeout(45_000, signal), false, headers);
-    if (response.status !== 204) throw new RelayResponseError(response.status);
-  }
-
-  async function answer(id: string, entry: PendingCall) {
-    try {
-      let value = await awaitCapture(entry.result, entry.signal).catch(() => null);
-      const headers = { "X-Voxel-Lease": lease, "X-Voxel-Call": id };
-      for (let retry = 0; retry < 3; retry++) {
-        try {
-          const checked = await entry.delivery.forPost(value);
-          if (!canAnswer(id, entry)) return;
-          await postResult(id, checked, entry.signal, headers);
-          acknowledge(id, entry);
-          return;
-        } catch (error) {
-          if (error instanceof RelayResponseError && error.status === 413) {
-            value = { error: { code: "result_too_large", message: "This tool result exceeded the relay transfer limit. Export to a file for the complete build." } };
-            continue;
-          }
-          await awaitCapture(new Promise<void>(resolve => setTimeout(resolve, 250 * (retry + 1))), entry.signal).catch(() => {});
-        }
-      }
+  async function pollOnce() {
+    const controller = new AbortController();
+    inFlightPoll = controller;
+    try { return await readPoll(AbortSignal.any([life, controller.signal])); }
+    catch (error) {
+      if (!controller.signal.aborted) throw error;
     } finally {
-      entry.sending = false;
+      inFlightPoll = undefined;
     }
   }
 
-  function pruneCalls() {
-    if (calls.size <= 128) return;
-    const completed = [...calls].find(([, entry]) => disposableCall(entry));
-    if (completed) calls.delete(completed[0]);
+  async function readPoll(owner: AbortSignal) {
+    const original = serverBinding;
+    const response = await request("poll", pollBinding(), 12_000, owner);
+    const item = await awaitCapture(response.json(), owner).catch(() => null);
+    owner.throwIfAborted();
+    if (checkExpiry()) return;
+    if (response.status === 410) {
+      finish(statusError(undefined, expectedMode));
+      return;
+    }
+    if (retryablePoll(response.status, item?.error)) throw new Error("Temporary poll failure");
+    const sameBinding = original === serverBinding;
+    if (response.status === 400 && (calls.transferring || !sameBinding)) return;
+    if (response.status === 400 && awaitingNewBinding) {
+      finish(statusError(undefined, expectedMode));
+      return;
+    }
+    if (response.status !== 200) throw invalidResponse();
+    if (sameBinding) awaitingNewBinding = false;
+    applyPoll(item, Number(response.headers.get("X-Voxel-Lease-Until")), sameBinding);
+    return item as Poll;
+  }
+
+  function oauthWaiting(registration: Extract<Registration, { mode: "oauth" }>) {
+    if (!futureDeadline(registration.expiresAt)) {
+      finish(statusError(undefined, expectedMode));
+      return;
+    }
+    const { code, expiresAt } = registration;
+    options.onStatus({ state: "waiting", code, expiresAt });
   }
 
   async function poll(registration: Registration) {
     let delay = 500;
-    try {
-      while (!checkStopped()) {
-        let item: Poll;
-        try {
-          const response = await request("poll", { lease }, requestTimeout(12_000, stopped.signal));
-          refreshRenderLease(response);
-          item = await response.json() as Poll;
-        } catch (error) {
-          if (checkStopped()) return;
-          if (error instanceof RelayResponseError) {
-            if (error.status === 410) {
-              stop({ state: "error", error: `工作台配对已结束。${retryHelp}` });
-              return;
-            }
-            if (error.status < 500 && !(error.status === 409 && error.code === "poll_in_progress")) throw error;
-          }
-          if (lastState !== "reconnecting") {
-            const claimBy = grantExpiresAt === undefined && registration.authMode === "direct" ? registration.claimBy : undefined;
-            tell({ state: "reconnecting", expiresAt: grantExpiresAt ?? registration.expiresAt, claimBy });
-          }
-          if (checkStopped()) return;
-          await waitToPoll(delay);
-          delay = Math.min(5_000, delay * 2);
-          continue;
-        }
-        if (checkStopped()) return;
-        delay = 500;
-        if (item.status === "connected") {
-          if (grantExpiresAt === undefined) {
-            const expiresAt = registration.authMode === "direct" ? registration.expiresAt : item.expiresAt;
-            if (expiresAt === undefined || !Number.isFinite(expiresAt)) throw new Error("Missing grant expiry");
-            grantExpiresAt = expiresAt;
-            if (checkStopped()) return;
-            scheduleExpiry(grantExpiresAt, checkStopped);
-          }
-          if (lastState !== "connected") tell({ state: "connected", expiresAt: grantExpiresAt });
-        } else if (grantExpiresAt === undefined && lastState !== "waiting") {
-          tell({ state: "waiting", ...registration });
-        }
-        if (grantExpiresAt !== undefined && item.call && !checkStopped()) handleCall(item.call, item.startBy, item.finishBy);
-        pruneCalls();
+    while (!checkExpiry()) {
+      if (switchPost) {
+        await switchPost;
+        continue;
       }
-    } catch {
-      stop({ state: "error", error: `与工作台中继的连接已断开。${retryHelp}` }, true);
+      try {
+        const item = await pollOnce();
+        if (registration.mode === "oauth" && item?.status === "waiting") oauthWaiting(registration);
+        delay = 500;
+      } catch (error) {
+        if (checkExpiry() || error instanceof RelayProtocolError) throw error;
+        const next = pollRetryStatus(registration);
+        if (!next) throw error;
+        options.onStatus(next);
+        await pausePoll(delay);
+        delay = Math.min(8_000, delay * 2);
+      }
     }
   }
 
-  function startPolling(registration: Registration) {
-    // Let the same poll confirm expiry. Authorization may already have completed.
-    const waitingUntil = registration.authMode === "direct" ? registration.claimBy : registration.expiresAt;
-    scheduleExpiry(waitingUntil, () => wakePoll?.());
-    tell({ state: "waiting", ...registration });
-    void poll(registration);
+  function pollRetryStatus(registration: Registration): AgentRelayStatus | undefined {
+    if (registration.mode === "local") return { state: "retrying" };
+    const expiresAt = grantExpiresAt ?? registration.expiresAt;
+    if (futureDeadline(expiresAt)) return { state: "reconnecting", expiresAt, code: grantExpiresAt ? undefined : registration.code };
   }
 
   async function register() {
-    try {
-      // Local dispatch stops immediately, but the registration outcome is still needed to close the lease.
-      const response = await request("connect", { lease, sessionId, projectId, projectTitle, authMode }, requestTimeout(5_000));
-      if (checkStopped()) {
-        void response.body?.cancel().catch(() => {});
+    const response = await request("connect", {
+      protocol: 2, expectedMode, sessionId, ...serverBinding, recheckOccupancyId,
+    }, 5_000);
+    registrationRejected = response.status !== 201 && response.status < 500;
+    if (life.aborted) {
+      void response.body?.cancel().catch(() => {});
+      return;
+    }
+    if (response.status === 409) {
+      const data = await response.json().catch(() => null);
+      if (data?.error === "active_window_exists") {
+        finish({ state: "occupied", occupancy: parseOccupancy(data) });
         return;
       }
-      if (response.status !== 201) throw new Error("Invalid registration status");
-      const data = await response.json();
-      if (checkStopped()) return;
-      if (!Number.isSafeInteger(data?.expiresAt)) throw new Error("Invalid registration");
-      if (authMode === "direct") {
-        if ((data.authMode === undefined || data.authMode === "oauth") && typeof data.code === "string") {
-          stop({ state: "error", error: "当前中继版本只支持 OAuth。请选择「改用 OAuth 配对码」或更新中继。" }, true);
-          return;
-        }
-        if (data.authMode !== "direct" || "code" in data || !Number.isSafeInteger(data.claimBy) ||
-            data.claimBy <= Date.now() || data.claimBy >= data.expiresAt ||
-            typeof data.accessToken !== "string" || !/^[A-Za-z0-9_-]{1,256}$/.test(data.accessToken)) {
-          throw new Error("Invalid direct registration");
-        }
-        directExpiresAt = data.expiresAt;
-        const registration: DirectRegistration = { authMode, expiresAt: data.expiresAt, claimBy: data.claimBy };
-        startPolling(registration);
-        onDirectGrant(data.accessToken, registration);
-      } else {
-        if ((data.authMode !== undefined && data.authMode !== "oauth") || "accessToken" in data ||
-            typeof data.code !== "string" || !/^[0-9A-F]{5}-[0-9A-F]{5}$/.test(data.code)) {
-          throw new Error("Invalid OAuth registration");
-        }
-        startPolling({ authMode, code: data.code, expiresAt: data.expiresAt });
-      }
-    } catch {
-      stop({ state: "error", error: "未收到有效的中继授权。工作台已停止处理请求。" }, true);
-    } finally {
-      registrationFinished = true;
     }
+    if (retryablePoll(response.status)) throw new Error("Temporary registration failure");
+    if (response.status !== 201) throw invalidResponse();
+    const registration = parseRegistration(await response.json().catch(() => null), expectedMode);
+    if (life.aborted) return;
+    if (registration.mode === "local") {
+      leaseUntil = registration.leaseUntil;
+      scheduleExpiry(leaseUntil);
+    }
+    void poll(registration).catch(error => finish(statusError(error, expectedMode)));
   }
 
-  if (!signal?.aborted && agentRelayAvailable()) {
-    signal?.addEventListener("abort", close, { once: true });
-    window.addEventListener("pagehide", close);
-    document.addEventListener("visibilitychange", onVisibilityChange);
-    registrationRequest = register();
+  if (!signal.aborted) {
+    signal.addEventListener("abort", close, { once: true });
+    window.addEventListener("online", wake);
+    document.addEventListener("visibilitychange", wakeVisible);
+    registrationRequest = register().catch(error => finish(recheckOccupancyId ? { state: "occupied" } : statusError(error, expectedMode))).finally(() => { registrationFinished = true; });
   }
-  return close;
+  return Object.assign(close, { wake });
 }

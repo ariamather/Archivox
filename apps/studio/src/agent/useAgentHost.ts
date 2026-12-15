@@ -1,4 +1,4 @@
-import { useMemo, useRef } from "react";
+import { useLayoutEffect, useMemo, useRef } from "react";
 import type { ConfirmedReadSnapshot } from "../project/confirmedRead.ts";
 import type { Project } from "../project/useProjectSession";
 import type { BuildScopeChange } from "../buildContext";
@@ -15,6 +15,59 @@ import { decorateInboxResult, finishCollaboration, loadBuildRequest, loadOlderBu
 import { runNavigationCommand } from "./commands/navigation";
 import { prepareAgentScene, prepareAgentViewport, readAgentView, runProjectCommand, type AgentProjectEffects } from "./commands/project";
 import { runStructureCommand, type AgentPanels } from "./commands/structure";
+
+export const relayPreferenceKey = "archivox:local-mcp:v1";
+
+export function reconcileRelayPreference(handoff: RelayHandoff) {
+  handoff.localPreference ??= "enabled";
+  if (handoff.storageFailed) return;
+  try {
+    const paused = localStorage.getItem(relayPreferenceKey) === "false";
+    if (paused) handoff.localPreference = "paused";
+    else if (handoff.localPreference === "paused") handoff.localPreference = "resume-required";
+  } catch { /* Keep the preference already known to this window. */ }
+}
+
+export function saveRelayPreference(handoff: RelayHandoff, enabled: boolean) {
+  handoff.localPreference = enabled ? "enabled" : "paused";
+  try {
+    localStorage.setItem(relayPreferenceKey, JSON.stringify(enabled));
+    handoff.storageFailed = false;
+  } catch {
+    handoff.storageFailed = true;
+  }
+}
+
+export function observeRelayPreference(handoff: RelayHandoff) {
+  function publish(previous: RelayHandoff["localPreference"]) {
+    if (previous !== handoff.localPreference) handoff.onPreferenceChange?.();
+  }
+
+  function syncSaved() {
+    const previous = handoff.localPreference;
+    reconcileRelayPreference(handoff);
+    publish(previous);
+  }
+
+  function syncStorage(event: StorageEvent) {
+    if (event.key !== relayPreferenceKey && event.key !== null) return;
+    try {
+      if (event.storageArea && event.storageArea !== localStorage) return;
+    } catch { return; }
+    const previous = handoff.localPreference;
+    if (event.newValue === "false") handoff.localPreference = "paused";
+    else if (previous === "paused" || event.oldValue === "false") handoff.localPreference = "resume-required";
+    publish(previous);
+  }
+
+  window.addEventListener("storage", syncStorage);
+  window.addEventListener("pageshow", syncSaved);
+  syncSaved();
+  return () => {
+    window.removeEventListener("storage", syncStorage);
+    window.removeEventListener("pageshow", syncSaved);
+  };
+}
 
 type AgentMaterials = ReturnType<typeof useAgentMaterials>;
 type AgentModel = Omit<AgentConnectionsProps["model"], "providerDraft">;
@@ -50,7 +103,8 @@ function connectionModel(buildContext: LiveBuildContext, editor: AgentEditor, ca
 export function useAgentHost({ project, handle, editor, materials, panels, projectEffects, projectActionsLocked }: AgentHostOptions) {
   const scope = useAgentScope(project?.size);
   const inbox = useAgentInbox(project?.id, handle, scope.advance);
-  const relayHandoff: RelayHandoff = useRef(null);
+  const relayHandoff = useRef<RelayHandoff>({ current: null, epoch: 0 }).current;
+  useLayoutEffect(() => observeRelayPreference(relayHandoff), [relayHandoff]);
   const { mode, layer, clip, cut, brush, tool, side, structureView } = editor.view;
   const { all, hidden, isolated, agentIsolated } = editor.parts;
   const { sharedSelection } = editor.selection;

@@ -4,7 +4,7 @@ import type { PreparedAgentScene } from "../../storage.ts";
 import { commitCandidate, prepareCandidate, programHost } from "./editActions.ts";
 import { agentAuthority } from "./edits.ts";
 import { buildKey } from "./scope.ts";
-import type { Handler, Preview, RouteModel } from "./types.ts";
+import type { Handler, Preview, RouteModel, ToolCall } from "./types.ts";
 
 type Route = Parameters<Handler>[0];
 type Draft = { previewId: string; diff: PreparedAgentScene["diff"] };
@@ -15,16 +15,22 @@ export function previewKey(item: Pick<Preview, "selectionBound">, model: RouteMo
 }
 
 export function forgetPreview(item: Preview) {
-  try { releaseEditCandidate(item.authority, item.previewId); }
+  // The staged item owns this in-memory candidate even after its connection has retired.
+  try { releaseEditCandidate({ ...item.authority, verify() {} }, item.previewId); }
   catch { /* The candidate was already invalidated or committed. */ }
+}
+
+export function ownsPreview(item: Preview, call: ToolCall) {
+  return item.owner === call.owner && item.connection === call.connection && item.authority.windowId === call.operationWindowId;
 }
 
 function show(route: Route, draft: Draft, kind: Preview["kind"], selectionBound: boolean, reviewOperations = false) {
   const { call, previews, workspace } = route;
   const { previewId, diff } = draft;
+  expectPreviewSlot(route);
   const previous = previews.staged.current;
   const item = {
-    previewId, kind, diff, selectionBound, owner: call.owner,
+    previewId, kind, diff, selectionBound, owner: call.owner, connection: call.connection,
     commitId: previous?.previewId === previewId ? previous.commitId : crypto.randomUUID(),
     authority: agentAuthority(call, workspace.model.buildContext.projectId),
     scopeKey: previewKey({ selectionBound }, workspace.model),
@@ -37,7 +43,7 @@ function show(route: Route, draft: Draft, kind: Preview["kind"], selectionBound:
 }
 
 function expectPreviewSlot({ call, previews }: Route) {
-  if (previews.staged.current && previews.staged.current.owner !== call.owner) {
+  if (previews.staged.current && !ownsPreview(previews.staged.current, call)) {
     throw new Error("另一个协作入口已有待处理的预览。");
   }
 }
@@ -74,7 +80,7 @@ export function prepareProgramPreview(kind: "program" | "import"): Handler {
 export const commitPreview: Handler = async ({ call, previews }, args) => {
   const input: EditTarget = { opId: args.opId as string, previewId: args.previewId as string };
   const staged = previews.staged.current;
-  const item = staged?.owner === call.owner && staged.previewId === input.previewId ? staged : undefined;
+  const item = staged && ownsPreview(staged, call) && staged.previewId === input.previewId ? staged : undefined;
   const publish = item && previews.beginApply();
   try {
     const result = await commitCandidate(call, input);
