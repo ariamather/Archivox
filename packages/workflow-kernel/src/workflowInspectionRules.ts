@@ -3,10 +3,11 @@ import type {
   WorkflowAssessment, WorkflowDelivery, InspectionLevel, InspectionRule, InteriorLayoutSpec, MacroSpatialSpec, RolePaletteBinding, WorkflowGuide, WorkflowIssue,
 } from "../../core/src/workflow.ts";
 import {
-  add, boundsOf, compare, contains, doorCounterpartY, expandBounds, floor, fronts, intersect, isDoorVoxel, key, maxStep, pairedDoor, playerHeight, playerRadius, point, solidVoxel, union,
+  add, boundsOf, compare, contains, doorCounterpartY, expandBounds, floor, fronts, intersect, isDoorVoxel, key, maxStep, pairedDoor, playerRadius, point, union,
   type WorkflowGeometry, type WorkflowVoxel,
 } from "./workflowGeometry.ts";
-import { facingVector, mirroredShapeKey, workflowThreshold } from "./workflowGeometryShapes.ts";
+import { facingVector, mirroredShapeKey } from "./workflowGeometryShapes.ts";
+import { doorBlockers, type DoorLane } from "./doorClearance.ts";
 import { forEachBoxCell } from "./workflowBoxCells.ts";
 import { floatingSolid, traverseFloating } from "./workflowFloating.ts";
 import type { WorkflowBuildPhase } from "./agentProgramsV2Model.ts";
@@ -146,13 +147,6 @@ export function inspectFloating(context: WorkflowRuleContext): void {
   });
 }
 
-type Door = { position: Position; direction: Position; voxel?: WorkflowVoxel };
-const halfUp = point(0, 1, 0);
-function forEachDoorCell(position: Position, normal: Position, depths: readonly number[], visit: (cell: Position) => void) {
-  for (const depth of depths) for (let height = 0; height < 2; height++) {
-    visit(add(add(position, normal, depth), halfUp, height));
-  }
-}
 export const malformedDoorMessage = "Door leaf requires a matching lower and upper half.";
 export const missingStairLandingMessage = "Traffic stair has no supported landing within one normal step.";
 
@@ -175,7 +169,7 @@ export function inspectDoors(context: WorkflowRuleContext): void {
     });
     context.progress.tested++;
   }
-  const doors = new Map<string, Door>();
+  const doors = new Map<string, DoorLane>();
   for (const voxel of geometry.doors) {
     geometry.budget.visit();
     const position = voxel.position, state = voxel.shape.properties;
@@ -203,7 +197,7 @@ export function inspectDoors(context: WorkflowRuleContext): void {
     }
   }
   context.progress.eligible += doors.size;
-  const checked = new Set<Door>();
+  const checked = new Set<DoorLane>();
   for (const door of [...doors.values()].sort((a, b) => compare(a.position, b.position))) {
     if (checked.has(door)) continue;
     const lanes = [door];
@@ -219,36 +213,14 @@ export function inspectDoors(context: WorkflowRuleContext): void {
       checked.add(adjacent);
       break;
     }
-    const blocked = new Map<string, Position>(), swept = new Map<string, Position>();
-    for (const lane of lanes) {
-      forEachDoorCell(lane.position, normal, [-1, 1], cell => {
-        geometry.budget.visit();
-        const voxel = geometry.voxel(cell);
-        if (solidVoxel(voxel) && !workflowThreshold(voxel.shape)) {
-          blocked.set(key(cell), cell);
-        }
-      });
-    }
-    const ignored = doorSweep === "off" ? undefined : new Set(blocked.keys());
-    if (ignored) for (const lane of lanes) {
-      forEachDoorCell(lane.position, normal, [-2, -1, 1, 2], cell => {
-        const hit = geometry.obstruction(cell, add(cell, point(1, 1, 1)), "walk", ignored);
-        if (hit) swept.set(key(hit.position), hit.position);
-      });
-      const entry = add(lane.position, point(0.5, 0, 0.5));
-      const reachX = playerRadius + Math.abs(normal.x) * 2, reachZ = playerRadius + Math.abs(normal.z) * 2;
-      const sweep = geometry.obstruction(point(entry.x - reachX, entry.y, entry.z - reachZ),
-        point(entry.x + reachX, entry.y + playerHeight, entry.z + reachZ), "walk", ignored);
-      if (sweep) swept.set(key(sweep.position), sweep.position);
-    }
-    const emitBlockers = (hits: Map<string, Position>, severity: "warning" | "error", depth: number, message: string) => {
-      const positions = [...hits.values()].sort(compare);
+    const { first, swept } = doorBlockers(geometry, lanes, doorSweep !== "off");
+    const emitBlockers = (positions: Position[], severity: "warning" | "error", depth: number, message: string) => {
       if (!positions.length) return;
       const blocker = geometry.voxel(positions[0]);
       issueAt(context, "door_clearance", positions, message,
         { severity, ...blockerOwner(context, blocker, door.voxel), expected: depth });
     };
-    emitBlockers(blocked, doorLevel, 1, "A solid block obstructs the first cell in front of or behind the door.");
+    emitBlockers(first, doorLevel, 1, "A solid block obstructs the first cell in front of or behind the door.");
     if (doorSweep !== "off") emitBlockers(swept, doorSweep, 2, "The two-cell door clearance or player sweep is obstructed.");
     context.progress.tested += lanes.length;
   }
@@ -279,7 +251,7 @@ export function inspectStairs(context: WorkflowRuleContext): void {
     for (const depth of [-0.25, 0.25]) for (const sideways of [-0.18, 0, 0.18]) {
       const sample = add(add(middle, direction, depth), side, sideways);
       const local = add(sample, p, -1);
-      const top = Math.max(...voxel.shape.boxes
+      const top = Math.max(...voxel.shape.collision.boxes
         .filter(box => containsBox(box, { min: local, max: local }, horizontalAxes)).map(box => box.max.y));
       if (Number.isFinite(top)) treads.push({ ...sample, y: p.y + top });
     }

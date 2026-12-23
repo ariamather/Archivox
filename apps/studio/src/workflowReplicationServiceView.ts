@@ -1,5 +1,6 @@
 import { replicationStages } from "./workflowReplicationStages.ts";
-import { SceneOverlay, type SceneHistory } from "../../../packages/core/src/index.ts";
+import type { SceneBlock, SceneHistory, SceneQueryHandle } from "../../../packages/core/src/index.ts";
+import type { MacroSpatialSpec, PartOwnershipRecord } from "../../../packages/core/src/workflow.ts";
 import { validateReplicationBox, type ReplicationBox, type ReplicationChecklistItem, type StrictReplicationPack } from "../../../packages/core/src/workflowReplication.ts";
 import { fields, string } from "./workflowArtifacts.ts";
 import { workflowMarker, type ExecutionRow, type PersistentWorkflowHost, type WorkflowProject } from "./workflowExecutionStorage.ts";
@@ -9,6 +10,9 @@ import { inspectBuild, resolveReplicationCriticView } from "./workflowReplicatio
 import { renderReplicationToolView, replicationViewMode } from "./workflowReplicationView.ts";
 import { workflowViewPosition, workflowReview } from "./workflowSavedViews.ts";
 import { workflowSubtreeGuideIds } from "./workflowViewIsolation.ts";
+import { isVoxelAir } from "./voxelFaces.ts";
+import { preflightSceneTool, preflightToolRows, sceneToolBudget, SceneToolMeter } from "./sceneToolRead.ts";
+import { projectWorkflowReviewHistory, readWorkflowHistoryScene, type WorkflowHistoryRead } from "./workflowHistoryRead.ts";
 
 export type WorkflowServiceHost = PersistentWorkflowHost & { replicationDataVersion?(): number | undefined };
 
@@ -33,8 +37,51 @@ function approvedReference(pack: StrictReplicationPack, refId: string) {
   return reference;
 }
 
+type ReplicationCandidateScene = { ownership: readonly PartOwnershipRecord[]; changes?: readonly SceneBlock[] };
+
+function selectedUnderlay(under: PartOwnershipRecord["spans"][number]["under"], parts: ReadonlySet<string>) {
+  for (let index = under.length - 1; index >= 0; index--) {
+    const { partId, state } = under[index];
+    if (partId !== undefined && parts.has(partId)) return state;
+  }
+}
+
+function* visibleSpans(ownership: readonly PartOwnershipRecord[], parts: ReadonlySet<string>) {
+  for (const { partId, spans } of ownership) for (const span of spans) {
+    const visible = parts.has(partId);
+    const state = visible ? span.state : selectedUnderlay(span.under, parts);
+    if (state !== undefined && !isVoxelAir(state)) yield { ...span, state, visible };
+  }
+}
+
+function spanBounds({ start: { x, y, z }, length }: Pick<PartOwnershipRecord["spans"][number], "start" | "length">) {
+  return { minX: x, maxX: x + length - 1, minY: y, maxY: y, minZ: z, maxZ: z };
+}
+
+/** G2 gets states from the ownership ledger. The scene supplies only visible, current entity payloads. */
+function replicationRenderScene(query: SceneQueryHandle, ownership: readonly PartOwnershipRecord[], macro: MacroSpatialSpec,
+  guideId: string | undefined, candidate: ReplicationCandidateScene | undefined, signal?: AbortSignal) {
+  const guides = guideId === undefined ? new Set(macro.guides.map(guide => guide.guideId)) : workflowSubtreeGuideIds(macro.guides, guideId);
+  const ledger = candidate?.ownership ?? ownership;
+  const parts = new Set(ledger.filter(part => guides.has(part.guideId)).map(part => part.partId));
+  const budget = sceneToolBudget("workflow.view Check-2", { signal });
+  const rows = new SceneToolMeter(budget), source = new SceneToolMeter(budget);
+  if (candidate?.changes) preflightToolRows(candidate.changes, budget, source);
+  for (const span of visibleSpans(ledger, parts)) {
+    rows.visit(span.length);
+    rows.rows(span.state, span.length);
+    if (span.visible) preflightSceneTool(query, spanBounds(span), budget, source);
+  }
+  const blocks: SceneBlock[] = [];
+  for (const span of visibleSpans(ledger, parts)) {
+    signal?.throwIfAborted();
+    if (span.visible) query.forEachInBounds(spanBounds(span), block => { if (block.entity) blocks.push(block); });
+  }
+  return { ownership, blocks };
+}
+
 export async function replicationToolView(args: Record<string, unknown>, authority: ReplicationAuthority, row: ExecutionRow,
-  project: WorkflowProject, history: SceneHistory, host: WorkflowServiceHost, signal?: AbortSignal) {
+  project: WorkflowProject, history: SceneHistory, host: WorkflowServiceHost, readHistory: WorkflowHistoryRead, signal?: AbortSignal) {
   fields(args, ["runId", "stage", "kind", "refId", "guideId", "checkId", "camera", "packetId"]);
   const { stage, kind } = replicationViewMode(args);
   const { packetId, ...request } = args;
@@ -64,14 +111,19 @@ export async function replicationToolView(args: Record<string, unknown>, authori
       resources: { ...resources, size: requiredBounds }, evidence }, signal);
   }
 
-  const { position, pending } = verifyReplicationReviewCandidate(row, project, history);
-  const overlay = new SceneOverlay(history);
-  overlay.stageMove(position);
-  const scene = { ownership: overlay.workflowState().ownership, blocks: overlay.blocks() };
+  const projected = await projectWorkflowReviewHistory(row, history, project.generation, readHistory, replicationStages(row.run).review);
+  const { position, pending } = verifyReplicationReviewCandidate(row, project, projected);
+  const { revision } = history;
+  const readPosition = () => {
+    if (history.revision !== revision) throw new Error("The replication candidate or inspection has expired.");
+    return readWorkflowHistoryScene(readHistory, history, position, true);
+  };
   if (criticRequest) {
     if (!pending) throw new Error("The critic packet has expired.");
     const { reference: lockedReference, camera: lockedCamera, candidate } = await resolveReplicationCriticView(authority, packetId, refId);
     const { macro } = getLayoutDraft(authority);
+    const pinned = await readPosition();
+    const scene = replicationRenderScene(pinned.query, pinned.workflow.ownership, macro, undefined, candidate, signal);
     return renderReplicationToolView(request, { runId: run.runId, asset, macro, lockedReference, lockedCamera, resources, scene, candidate }, signal);
   }
   const decision = kind === "crop" ? await inspectBuild(authority, replicationState(run), pending) : undefined;
@@ -91,7 +143,11 @@ export async function replicationToolView(args: Record<string, unknown>, authori
       }
     }
   }
+  const guideId = args.guideId === undefined ? undefined : string(args.guideId, "guideId", 128);
+  const pinned = await readPosition();
+  const proposed = pending ? candidate : undefined;
+  const scene = replicationRenderScene(pinned.query, pinned.workflow.ownership, layout.macro, guideId, proposed, signal);
   // The pending ledger contains the candidate. Accepted geometry is rendered from its exact committed cursor.
   return renderReplicationToolView(request, { runId: run.runId, asset, macro: layout.macro, lockedReference: locked,
-    lockedCamera: replicationCameraForReference(layout, refId), resources, evidence, scene, candidate: pending ? candidate : undefined }, signal);
+    lockedCamera: replicationCameraForReference(layout, refId), resources, evidence, scene, candidate: proposed }, signal);
 }

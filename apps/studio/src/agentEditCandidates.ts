@@ -1,29 +1,38 @@
 import { projectSceneCapacity, type ProjectCapacity } from "./project/capacity.ts";
+import { sameUnitVersion, type UnitVersion } from "../../../packages/agent-tools/src/unit-binding.ts";
 import { verifyPreviewHead } from "./agent/previewRead.ts";
 import { equalWriteMask } from "./sceneReadGeometry.ts";
-import { SceneOverlay, type SceneBlock, type SceneHistory } from "../../../packages/core/src/index.ts";
+import { clipBoundsFromBox, SceneOverlay, type SceneBlock, type SceneHistory } from "../../../packages/core/src/index.ts";
 import { planMaterialReplacement, type ScopedEditContext } from "../../../packages/agent-tools/src/index.ts";
 import { buildProjectBounds, planBuildEdit } from "../../../packages/agent-tools/src/build-edit.ts";
+import { validateProjectResizeEligibility, validateProjectResizeScope } from "./projectResize.ts";
 import { parseTemplateEditRequest, planTemplateEdit } from "../../../packages/agent-tools/src/template-edit.ts";
 import { parseBuildOperationsRequest, planBuildOperations } from "../../../packages/agent-tools/src/build-operations.ts";
 import { checkEditGuards, editError, type EditGuards, type EditTarget } from "../../../packages/agent-tools/src/edit-transaction.ts";
 import { agentLibrary, agentOperationKey, markPreviewReceipt, ownerKey, runAgentOperation, type AgentAuthority } from "./agentOperations.ts";
-import { prepareProgramScene, type AgentProgramReceipt, type ProgramSource } from "./agentProgramsStorage.ts";
-import type { BuildContext } from "./buildContext.ts";
-import { libraryStorage } from "./libraryStorage.ts";
-import { strictReplicationWriteError, type ActiveWorkflowGuard, type ProjectHead } from "./projectPersistenceProtocol.ts";
-import { confirmedProjectHistory, requireGeneration, sameProjectScene, type ProjectSceneBinding } from "./projectWriteSet.ts";
-import { commitAgentOperation, readAgentOperationRow, type AgentOperationResult, type PreparedAgentScene } from "./storage.ts";
-import type { Size } from "./scene.ts";
+import {
+  agentReadScope, captureAgentResultRead, readAgentSideEvidence, bindAgentSceneWrite, requireAgentSceneHead,
+  AgentProjectWriteUnknown, commitAgentOperation, type AgentOperationResult, type PreparedAgentScene,
+} from "./projectStore/agentWrites.ts";
+import { type ProjectLiveScope, checkProjectLiveScope } from "./projectStore/scope.ts";
+import { getProjectStorageOperations } from "./projectStore/binding.ts";
+import { prepareAgentProgramAttachments, prepareProgramScene, type AgentProgramReceipt, type ProgramSource } from "./agentProgramsStorage.ts";
+import { withBuildContext, type BuildContext } from "./buildContext.ts";
+import { strictReplicationWriteError, type ActiveWorkflowGuard } from "./projectPersistenceProtocol.ts";
+import { sameProjectExpected, type ProjectHead } from "./projectStore/records.ts";
+import { matchesProjectRecordReply } from "./projectStore/commit.ts";
+import { matchesSavedHead, requireGeneration, type ProjectSceneBinding } from "./projectWriteSet.ts";
 import { workflowDigest } from "./workflowRunState.ts";
 import type { ProgramSnapshot, StrictProgramSource } from "./standaloneProgram.ts";
 import type { ExecutionRow } from "./workflowExecutionStorage.ts";
 import type { WorkflowCaller } from "./workflowEndpoint.ts";
 import { sameWorkflowValue } from "../../../packages/core/src/workflowScene.ts";
 import { buildAxes } from "@voxel/workflow-kernel/buildInspection";
+import { captureToolScene, readForTool, readToolMask, sceneToolBudget } from "./sceneToolRead.ts";
 
 export type CandidateContext = BuildContext & ProjectSceneBinding & { selectionRevision?: number };
 export type EditHost = AgentAuthority & {
+  signal?: AbortSignal;
   read: () => { build: CandidateContext; selection?: ScopedEditContext };
 };
 export type VoxelEdit =
@@ -43,6 +52,7 @@ type DraftScene = {
   info?: AgentProgramReceipt;
   committed?: AgentProgramReceipt;
   sourceDigest?: string;
+  authorizesEntities?: boolean;
   strict?: { bound?: StrictDraft };
 };
 type PlannedDraft = DraftScene & { onPrepared?: () => void };
@@ -52,9 +62,11 @@ type Draft = DraftScene & {
   guards: EditGuards;
   head: ProjectHead;
   catalog: BuildContext["blockCatalog"];
+  unitScope?: UnitVersion;
   programContext?: Pick<BuildContext, "templateDataVersion" | "writeRange" | "writeMask">;
   previewId: string;
-  stagedVersion?: number;
+  usesSelection?: boolean;
+  pending?: AgentProjectWriteUnknown;
   expiresAt: number;
   digest: string;
   timer: ReturnType<typeof setTimeout>;
@@ -69,7 +81,7 @@ function drafts() {
   let table = candidates.get(library);
   if (!table) candidates.set(library, table = new Map());
   for (const item of table.values()) {
-    if (item.expiresAt <= Date.now()) release(table, item, "expired");
+    if (!item.pending && item.expiresAt <= Date.now()) release(table, item, "expired");
   }
   return table;
 }
@@ -78,14 +90,19 @@ function release(table: Map<string, Draft>, item: Draft, status: "expired" | "co
   table.delete(item.previewId);
   clearTimeout(item.timer);
   markPreviewReceipt(item.authority, item.opId, status);
+  return item.pending?.reader?.release().catch(() => {});
 }
 
 function save(item: Omit<Draft, "timer">) {
   const table = drafts();
-  if (table.size === maxDrafts) release(table, table.values().next().value!, "expired");
+  if (table.size === maxDrafts) {
+    const oldest = [...table.values()].find(candidate => !candidate.pending);
+    if (!oldest) throw editError("operation_busy", "Pending Agent commits must settle before another preview can be retained.");
+    release(table, oldest, "expired");
+  }
   const timer = setTimeout(() => {
     const saved = table.get(item.previewId);
-    if (saved) release(table, saved, "expired");
+    if (saved && !saved.pending) release(table, saved, "expired");
   }, lifetimeMs);
   table.set(item.previewId, { ...item, timer });
 }
@@ -94,10 +111,11 @@ function unavailable() {
   return editError("preview_expired", "Unknown previewId or expired candidate for this project and agent session.");
 }
 
-function getDraft(host: AgentAuthority, previewId: string) {
+function getDraft(host: AgentAuthority, previewId: string, allowExpiredPending = false) {
   host.verify();
   const item = drafts().get(previewId);
-  if (!item || ownerKey(item.authority) !== ownerKey(host) || item.authority.windowId !== host.windowId) throw unavailable();
+  if (!item || ownerKey(item.authority) !== ownerKey(host) || item.authority.windowId !== host.windowId ||
+      item.expiresAt <= Date.now() && !(allowExpiredPending && item.pending)) throw unavailable();
   return item;
 }
 
@@ -106,10 +124,13 @@ export function liveEditGuards({ build, selection }: ReturnType<EditHost["read"]
     selectionRevision: selection?.selectionRevision ?? build.selectionRevision };
 }
 
-function verifyDraft(host: EditHost, guards: EditGuards, catalog: BuildContext["blockCatalog"], programContext?: Draft["programContext"]) {
+function verifyDraft(host: EditHost, { guards, catalog, programContext, unitScope }: Pick<Draft, "guards" | "catalog" | "programContext" | "unitScope">) {
   host.verify();
   const view = host.read();
   checkEditGuards(guards, liveEditGuards(view));
+  if (!sameUnitVersion(unitScope, view.build.unitScope)) {
+    throw editError("stale_guards", "The focused Unit changed. Prepare a fresh preview.");
+  }
   if (view.build.blockCatalog !== catalog) throw editError("stale_guards", "The block catalog changed. Read the current scene.");
   if (programContext) {
     const { build } = view;
@@ -131,14 +152,13 @@ function verifyProgramHistory(head: ProjectHead, history: SceneHistory) {
   }
 }
 
-async function recheckWorkflow(head: ProjectHead, expected: ActiveWorkflowGuard | null | undefined) {
+async function recheckWorkflow(head: ProjectHead, expected: ActiveWorkflowGuard | null | undefined, scope: ProjectLiveScope) {
   if (expected === undefined) return;
-  const { project, run } = await libraryStorage().workflowProjectState(head.id);
-  if (!project || project.summary.archived || project.generation !== head.generation || !sameProjectScene(project, head) ||
+  const { project, run } = await (await getProjectStorageOperations()).sides.workflowProjectState(head.id, scope);
+  if (!project || project.summary.archived || !matchesSavedHead(project, head) ||
       !sameWorkflowValue(expected, activeWorkflow(run))) {
     throw editError("stale_guards", "The project or workflow changed. Read workflow.get and prepare a fresh preview.");
   }
-  return run?.run.runVersion;
 }
 
 async function prepareDraft(host: EditHost, input: DraftInput,
@@ -149,57 +169,58 @@ async function prepareDraft(host: EditHost, input: DraftInput,
     const liveGuards = liveEditGuards(view);
     checkEditGuards(input.guards, liveGuards, input.usesSelection);
     if (view.build.finished) throw editError("collaboration_finished", "Wait for a new user request.");
-    const head = requireGeneration(await libraryStorage().projectHead(host.projectId), input.guards.revision);
+    const scope = agentReadScope(host);
+    const ops = await getProjectStorageOperations();
+    const head = requireGeneration(await ops.readHead(host.projectId, scope) ?? undefined, input.guards.revision);
     if (head.summary.archived) throw new Error("Restore this project before editing.");
-    const history = await confirmedProjectHistory(head, view.build.projectScene);
+    const history = requireAgentSceneHead(head, view.build.projectScene);
     const random = crypto.getRandomValues(new Uint8Array(32));
     const previewId = "program-" + Array.from(random, byte => byte.toString(16).padStart(2, "0")).join("");
-    const { blockCatalog, templateDataVersion, writeRange, writeMask } = view.build;
+    const { blockCatalog, templateDataVersion, writeRange, writeMask, unitScope } = view.build;
     const { onPrepared, ...scene } = await prepare(view, head, history, previewId);
     const isProgram = scene.prepared.expectedWorkflow !== undefined;
     const guards = isProgram ? liveGuards : { ...input.guards };
     const programContext = isProgram ? { templateDataVersion, writeRange, writeMask } : undefined;
-    let stagedVersion: number | undefined;
-    if (isProgram) stagedVersion = await recheckWorkflow(head, scene.prepared.expectedWorkflow);
+    if (isProgram) await recheckWorkflow(head, scene.prepared.expectedWorkflow, scope);
     else {
-      const current = requireGeneration(await libraryStorage().projectHead(head.id), head.generation);
-      if (!sameProjectScene(current, head)) throw editError("stale_guards", "The saved project changed while preparing this preview.");
+      const current = await ops.readHead(head.id, scope);
+      if (!matchesSavedHead(current, head)) throw editError("stale_guards", "The saved project changed while preparing this preview.");
     }
-    const { build } = verifyDraft(host, guards, blockCatalog, programContext);
+    const checked = { guards, catalog: blockCatalog, programContext, unitScope };
+    const { build } = verifyDraft(host, checked);
     if (build.finished) throw editError("collaboration_finished", "Wait for a new user request.");
     const expiresAt = Date.now() + lifetimeMs;
-    save({ ...scene, authority: host, opId: input.opId, previewId, head, guards, digest,
-      catalog: blockCatalog, programContext, stagedVersion, expiresAt });
+    save({ ...scene, ...checked, authority: host, opId: input.opId, previewId, head, digest,
+      usesSelection: input.usesSelection, expiresAt });
     onPrepared?.();
     const result = { previewId, expiresAt, diff: scene.prepared.diff, ...scene.info };
     return { result, receipt: { ...receipt, scope: "session", status: "staged", before: head.generation, resultRef: previewId } };
   }, async saved => {
     const item = getDraft(host, saved.receipt.resultRef!);
-    await recheckWorkflow(item.head, item.prepared.expectedWorkflow);
-    verifyDraft(host, item.guards, item.catalog, item.programContext);
+    await recheckWorkflow(item.head, item.prepared.expectedWorkflow, agentReadScope(host));
+    verifyDraft(host, item);
     return saved.result as { previewId: string; expiresAt: number; diff: PreparedAgentScene["diff"] } & Partial<AgentProgramReceipt>;
   });
 }
 
-function expandForChanges(size: Size, changes: readonly SceneBlock[], expandable?: boolean) {
-  if (!expandable) return size;
-  const expanded = { ...size };
-  for (const cell of changes) {
-    if (cell.state === "minecraft:air") continue;
-    expanded.width = Math.max(expanded.width, cell.x + 1);
-    expanded.height = Math.max(expanded.height, cell.y + 1);
-    expanded.length = Math.max(expanded.length, cell.z + 1);
-  }
-  return expanded;
+function materialReadMasks(selection?: ReadonlySet<string>, write?: ReadonlySet<string>) {
+  if (!selection || !write || selection.size <= write.size) return { mask: selection ?? write, other: selection && write };
+  return { mask: write, other: selection };
 }
 
 function planVoxelEdit(edit: VoxelEdit, view: ReturnType<EditHost["read"]>, head: ProjectHead,
-  history: SceneHistory, binding: { owner: string; opId: string }) {
+  history: SceneHistory, binding: { owner: string; opId: string; signal?: AbortSignal }) {
   const { build, selection } = view;
   const { expandable, size } = head.summary;
+  const query = captureToolScene(history, head.id, head.generation);
+  const budget = sceneToolBudget("edit_material", { signal: binding.signal });
+  const { mask, other } = materialReadMasks(selection?.selectionMask, build.writeMask);
   const context: ScopedEditContext = { ...selection, windowSessionId: binding.owner, projectId: head.id, generation: head.generation,
     selection: selection?.selection ?? null, selectionRevision: selection?.selectionRevision ?? 0,
-    projectBounds: buildProjectBounds(size), expandable, scene: history, blockCatalog: build.blockCatalog,
+    projectBounds: buildProjectBounds(size), expandable, scene: { blockCount: query.blockCount,
+      blockAt: query.getBlock.bind(query), blocks: () => [...readForTool(query, null, budget)],
+      readBlocks: range => mask ? readToolMask(query, range, mask, budget, other) : readForTool(query, clipBoundsFromBox(range), budget) },
+    blockCatalog: build.blockCatalog,
     templateDataVersion: build.templateDataVersion, writeRange: build.writeRange, writeMask: build.writeMask };
   const request = { ...edit, projectId: head.id, generation: head.generation, selectionRevision: context.selectionRevision,
     windowSessionId: binding.owner, operationId: binding.opId };
@@ -218,24 +239,31 @@ export function prepareEdit(host: EditHost, input: PrepareEditInput) {
   const action = edit.kind === "template" ? "template.preview" : edit.kind === "operations" ? "construction.preview_operations" : "edit_preview";
   return prepareDraft(host, { ...input, action, args: input, usesSelection: edit.kind !== "operations" }, async (view, head, history) => {
     if (head.summary.workflowMode === "strict_replication") throw new Error(strictReplicationWriteError);
-    const { changes, diff } = await planVoxelEdit(edit, view, head, history, { owner: host.owner, opId });
-    const size = expandForChanges(head.summary.size, changes, head.summary.expandable);
+    const plan = await planVoxelEdit(edit, view, head, history, { owner: host.owner, opId, signal: host.signal });
+    const { changes, diff } = plan;
+    const size = "growth" in plan ? plan.growth.size : head.summary.size;
+    if ("growth" in plan && plan.growth.axes.length) {
+      const { activeWorkflow } = await (await getProjectStorageOperations()).readFacts(head.id, agentReadScope(host));
+      validateProjectResizeEligibility(head.summary, history.workflowState(), !!activeWorkflow && !activeWorkflow.archived);
+      validateProjectResizeScope(size, view.build);
+    }
     const overlay = new SceneOverlay(history);
     const label = edit.kind === "operations" && typeof edit.label === "string" ? edit.label : "Agent edit";
     const patch = overlay.stageEdit({ blocks: changes, meta: { author: "agent", label, time: Date.now() } });
-    const { report: capacity } = projectSceneCapacity(history, patch, { size, expandable: head.summary.expandable });
-    return { overlay, capacity, prepared: { patch, diff, size, label } };
+    const { report: capacity } = projectSceneCapacity(history, patch, { size, expandable: head.summary.expandable, overlay });
+    return { overlay, capacity, authorizesEntities: edit.kind === "template", prepared: { patch, overlay, diff, size, label } };
   });
 }
 
 export function prepareProgramEdit(host: EditHost, input: { opId: string; guards: EditGuards; kind: "program" | "import"; args: unknown },
   compile: (build: CandidateContext, snapshot: ProgramSnapshot) => Promise<ProgramSource>) {
   const action = input.kind === "program" ? "program.preview" : "project.preview_import";
-  return prepareDraft(host, { ...input, action, args: [input.guards, input.args] }, async (view, head, history, id) => {
+  return prepareDraft(host, { ...input, action, args: [input.guards, input.args], usesSelection: false }, async (view, head, history, id) => {
     const strict = head.summary.workflowMode === "strict_replication";
     if (strict && input.kind === "import") throw new Error(strictReplicationWriteError);
-    const { project, run: row } = await libraryStorage().workflowProjectState(head.id);
-    if (!project || project.summary.archived || project.generation !== head.generation || !sameProjectScene(project, head)) {
+    const scope = agentReadScope(host);
+    const { project, run: row } = await (await getProjectStorageOperations()).sides.workflowProjectState(head.id, scope);
+    if (!project || project.summary.archived || !matchesSavedHead(project, head)) {
       throw editError("stale_guards", "The project changed before compilation. Prepare a fresh preview.");
     }
     verifyProgramHistory(head, history);
@@ -248,20 +276,27 @@ export function prepareProgramEdit(host: EditHost, input: { opId: string; guards
           artifact && "candidate" in artifact && artifact.candidate.shellConflictDiff)) {
       throw new Error("This project has workflow-managed geometry or a protected shell. Read workflow.get and submit work at the current build node.");
     }
-    const live = verifyDraft(host, liveEditGuards(view), view.build.blockCatalog, view.build);
+    const live = verifyDraft(host, { guards: liveEditGuards(view), catalog: view.build.blockCatalog,
+      programContext: view.build, unitScope: view.build.unitScope });
     if (live.build.finished) throw editError("collaboration_finished", "Wait for a new user request.");
+    const query = captureToolScene(history, head.id, head.generation);
+    const budget = sceneToolBudget(input.kind === "program" ? "program.preview" : "project.preview_import", { signal: host.signal });
+    let blocks: readonly SceneBlock[];
     const scoped = { size: head.summary.size, expandable: head.summary.expandable, projectBounds: buildProjectBounds(head.summary.size),
-      blocks: history.blocks(), writeRange: view.build.writeRange && structuredClone(view.build.writeRange),
+      query, get blocks() { return blocks ??= readForTool(query, null, budget); },
+      writeRange: view.build.writeRange && structuredClone(view.build.writeRange),
       writeMask: view.build.writeMask && new Set(view.build.writeMask) };
     const build = Object.defineProperties({} as CandidateContext, {
       ...Object.getOwnPropertyDescriptors(view.build), ...Object.getOwnPropertyDescriptors(scoped),
     });
+    Object.defineProperties(build, { query: { enumerable: false }, blocks: { enumerable: false } });
     const source = await compile(build, { build, head, history, workflow });
     verifyProgramHistory(head, history);
-    const result = await prepareProgramScene(head, history, build, id, host.owner, source, strict);
+    const result = await prepareProgramScene(head, history, build, id, host.owner, source, scope, strict, expectedWorkflow);
     const bound = source.strict && expectedWorkflow ? { source: source.strict.source, node: { ...expectedWorkflow, nodeId: source.strict.nodeId } } : undefined;
     return { ...result, capacity: result.info.capacity, sourceDigest: source.sourceDigest, onPrepared: source.onPrepared,
-      prepared: { ...result.prepared, expectedWorkflow }, strict: strict ? { bound } : undefined };
+      authorizesEntities: !!source.recipe,
+      strict: strict ? { bound } : undefined };
   });
 }
 
@@ -269,10 +304,10 @@ export async function inspectEditCandidate(host: EditHost, previewId: string) {
   const item = getDraft(host, previewId);
   const verify = () => {
     getDraft(host, previewId);
-    verifyDraft(host, item.guards, item.catalog, item.programContext);
+    verifyDraft(host, item);
   };
   const durable = async () => {
-    await verifyPreviewHead(item.head, item.prepared.expectedWorkflow, item.stagedVersion, item.opId);
+    await verifyPreviewHead(item.head, item.prepared.expectedWorkflow, agentReadScope(host));
     verify();
   };
   await durable();
@@ -289,59 +324,112 @@ export async function readStrictProgramPreview(context: CandidateContext, author
       item.catalog !== context.blockCatalog || context.revision !== item.guards.revision ||
       context.contextRevision !== item.guards.contextRevision || !sameWorkflowValue(bound.node, node) ||
       !sameWorkflowValue(bound.source.target, target)) return;
-  const head = await libraryStorage().projectHead(context.projectId);
+  const scope = agentReadScope(item.authority);
+  const head = await (await getProjectStorageOperations()).readHead(context.projectId, scope);
   if (head?.generation === context.revision && head.summary.workflowMode === "strict_replication" &&
-      !head.summary.archived && sameProjectScene(head, item.head)) {
-    try { verifyDraft(item.authority, item.guards, item.catalog, item.programContext); } catch { return; }
+      !head.summary.archived && matchesSavedHead(head, item.head)) {
+    try { verifyDraft(item.authority, item); } catch { return; }
     return bound.source;
   }
 }
 
 export function discardEdit(host: EditHost, input: EditTarget) {
   return runAgentOperation(host, { ...input, action: "edit_discard", args: { previewId: input.previewId } }, async ({ receipt }) => {
-    const item = getDraft(host, input.previewId);
-    release(drafts(), item, "discarded");
+    const item = getDraft(host, input.previewId, true);
+    await release(drafts(), item, "discarded");
     const result = { ...receipt, scope: "session", status: "discarded", resultRef: item.previewId } as const;
     return { result, receipt: result };
   }, saved => ({ ...saved.receipt, scope: "session", status: "discarded", resultRef: input.previewId, replayed: true }));
 }
 
 export function releaseEditCandidate(host: AgentAuthority, previewId: string) {
-  release(drafts(), getDraft(host, previewId), "discarded");
+  const item = getDraft(host, previewId, true);
+  if (item.pending) return false;
+  void release(drafts(), item, "discarded");
+  return true;
 }
 
-type Committed = Awaited<ReturnType<typeof commitAgentOperation>>;
+export function hasUnsettledAgentCandidate(host: AgentAuthority, previewId: string) {
+  const item = drafts().get(previewId);
+  return !!item?.pending && ownerKey(item.authority) === ownerKey(host) && item.authority.windowId === host.windowId;
+}
+
+type Committed = Awaited<ReturnType<typeof commitAgentOperation>> & {
+  superseded?: boolean;
+  programState?: PreparedAgentScene["programState"];
+};
 export type CandidateCommit = { receipt: AgentOperationResult["receipt"]; legacy?: Committed["receipt"]; program?: AgentProgramReceipt };
-type CommitEffects = (write: (verify: () => void) => Promise<Committed>, prepared?: PreparedAgentScene) => Promise<Committed>;
+type CommitEffects = (write: (scope: ProjectLiveScope, sessionId: string, retention?: ProjectLiveScope) => Promise<Committed>,
+  prepared?: PreparedAgentScene) => Promise<Committed>;
 
-async function replayCommit(host: EditHost, opId: string): Promise<Committed> {
-  const saved = await readAgentOperationRow(host.projectId, host.owner, await agentOperationKey(host, opId));
+async function replayCommit(host: EditHost, input: EditTarget, digest: string, scope: ProjectLiveScope): Promise<Committed> {
+  const { opId, previewId } = input;
+  const key = await agentOperationKey(host, opId);
+  const read = await captureAgentResultRead(host, opId, key, digest, scope);
+  const saved = read && await readAgentSideEvidence(read, key);
   host.verify();
-  if (!saved?.operation) throw editError("result_unknown", "The durable receipt is no longer available.");
-  return { receipt: saved.receipt, operation: saved.operation, replayed: true, change: undefined };
+  if (!saved?.row.operation || saved.row.operation.receipt.resultRef !== previewId) {
+    throw editError("result_unknown", "The durable receipt is no longer available.");
+  }
+  const item = drafts().get(previewId);
+  const pending = item?.authority.owner === host.owner && item.authority.projectId === host.projectId ? item.pending : undefined;
+  const live = host.read().build.projectScene;
+  const change = !saved.superseded && pending?.draft && live && !("kind" in pending.input.next) &&
+    matchesProjectRecordReply(pending.input, saved.receipt) && sameProjectExpected(live.head, saved.receipt.before) &&
+    pending.draft.overlay.belongsTo(live.history) ? { ...pending.draft, head: pending.input.next, receipt: saved.receipt } : undefined;
+  return { receipt: saved.row.receipt, operation: saved.row.operation, replayed: true, change, superseded: saved.superseded,
+    programState: change ? item?.prepared.programState : undefined };
 }
 
-export function commitEdit(host: EditHost, input: EditTarget, withWriter: CommitEffects = write => write(host.verify)): Promise<CandidateCommit> {
+export function commitEdit(host: EditHost, input: EditTarget, withWriter: CommitEffects): Promise<CandidateCommit> {
   return runAgentOperation(host, { ...input, action: "edit_commit", args: { previewId: input.previewId } }, async ({ key, digest, receipt }) => {
     const item = getDraft(host, input.previewId);
     if (item.strict) throw new Error(strictReplicationWriteError);
     const verify = () => {
-      const { build } = verifyDraft(host, item.guards, item.catalog, item.programContext);
+      const { build } = verifyDraft(host, item);
       if (build.finished) throw editError("collaboration_finished", "Wait for a new user request.");
       return build;
     };
-    const scene = verify();
+    verify();
     const sourceDigest = item.sourceDigest ? await workflowDigest([item.digest, item.sourceDigest]) : item.digest;
-    const write = await withWriter(verifyWriter => commitAgentOperation(item.head, host.owner, key, scene, item.prepared, {
-      digest, result: item.committed, candidate: { guards: item.guards, sourceDigest },
-      receipt: { ...receipt, scope: "durable", status: "committed", resultRef: item.previewId },
-    }, () => { verifyWriter(); verify(); }), item.prepared);
-    release(drafts(), item, "committed");
+    const write = await withWriter(async (scope, sessionId, retention) => {
+      checkProjectLiveScope(scope);
+      const { build, selection } = verifyDraft(host, item);
+      requireAgentSceneHead(item.head, build.projectScene);
+      if (!build.projectScene) throw unavailable();
+      const writer = { signal: scope.signal, verifyCurrent() { scope.verifyCurrent(); verify(); } };
+      item.prepared = await prepareAgentProgramAttachments(item.prepared, agentReadScope(host, writer));
+      const read = () => {
+        const current = verify();
+        if (!current.projectScene) throw unavailable();
+        return withBuildContext(current, { projectScene: current.projectScene });
+      };
+      const authority = bindAgentSceneWrite(host, writer, sessionId, withBuildContext(build, { projectScene: build.projectScene }), read,
+        { selection: item.usesSelection ? selection : undefined, entityPatch: item.authorizesEntities ? item.prepared.patch : undefined });
+      const reader = item.prepared.patch && retention ? await (await getProjectStorageOperations()).openReader(item.head, retention) : undefined;
+      try {
+        return await commitAgentOperation(build.projectScene.head, host.owner, key, build, item.prepared, {
+          digest, result: item.committed, candidate: { guards: item.guards, sourceDigest },
+          receipt: { ...receipt, scope: "durable", status: "committed", resultRef: item.previewId },
+        }, authority);
+      } catch (error) {
+        if (error instanceof AgentProjectWriteUnknown) {
+          if (reader) error.retainReader(reader);
+          item.pending = error;
+        }
+        throw error;
+      } finally {
+        if (reader && item.pending?.reader !== reader) await reader.release();
+      }
+    }, item.prepared);
+    await release(drafts(), item, "committed");
     const saved = write.operation!;
     return { result: { receipt: { ...saved.receipt, replayed: write.replayed }, legacy: write.receipt,
       program: saved.result as AgentProgramReceipt | undefined }, receipt: saved.receipt };
   }, async saved => {
-    const legacy = await withWriter(async () => replayCommit(host, input.opId));
+    const item = drafts().get(input.previewId);
+    const legacy = await withWriter(scope => replayCommit(host, input, saved.digest, scope), item?.prepared);
+    if (item && ownerKey(item.authority) === ownerKey(host) && item.authority.windowId === host.windowId) await release(drafts(), item, "committed");
     return { receipt: { ...saved.receipt, replayed: true }, legacy: legacy.receipt, program: saved.result as AgentProgramReceipt | undefined };
   });
 }

@@ -1,3 +1,4 @@
+import { editError } from "../../../../packages/agent-tools/src/edit-transaction.ts";
 import { useEffect, useRef, useState } from "react";
 import { agentRequestUpdates } from "../agentNotes";
 import { readBuildRequests, type BuildRequestSummary } from "../buildRequests";
@@ -16,10 +17,23 @@ function requestsChanged(next: RequestList, previous: RequestList) {
     next.requests.some((item, index) => item.id !== previous.requests[index].id);
 }
 
+export function requireUnitInbox<Handle>(handle: Handle, current: () => RequestList,
+  ready: (handle: Handle) => RequestList | undefined, presentation: (handle: Handle, requests: RequestList) => { finished?: boolean } | undefined) {
+  const requests = current();
+  if (ready(handle) !== requests) throw editError("operation_busy", "Wait for the source collaboration inbox to load.");
+  if (requests.error) throw editError("operation_busy", "Reload the source collaboration inbox in Studio.");
+  const view = presentation(handle, requests);
+  if (!view) throw editError("operation_busy", "Wait for the source collaboration inbox to be presented.");
+  if (view.finished || requests.inbox?.finished) throw editError("collaboration_finished", "Wait for a new user request.");
+  return requests;
+}
+
 export function useAgentInbox(projectId: string | undefined, handle: SessionHandle | undefined, advance: () => void) {
+  const writerSignal = handle?.writerSignal;
   const [requests, setRequests] = useState(emptyRequestList);
   const current = useRef(requests);
   const readSequence = useRef(0);
+  const loaded = useRef<{ handle: SessionHandle; requests: RequestList; isCurrent(): boolean }>(null);
   const seenByOwner = useRef(new Map<string, Set<string>>());
 
   function publish(next: RequestList) {
@@ -29,6 +43,7 @@ export function useAgentInbox(projectId: string | undefined, handle: SessionHand
 
   function reset() {
     ++readSequence.current;
+    loaded.current = null;
     seenByOwner.current.clear();
     publish(emptyRequestList);
   }
@@ -36,23 +51,17 @@ export function useAgentInbox(projectId: string | undefined, handle: SessionHand
   async function refresh(projectId: string, handle: SessionHandle) {
     if (!handle.isCurrent()) return;
     const sequence = ++readSequence.current;
-    const isCurrent = () => handle.isCurrent() && readSequence.current === sequence;
-    while (isCurrent()) {
-      const writer = handle.bindWriter();
-      try {
-        const next = await readBuildRequests(projectId);
-        if (!isCurrent()) return;
-        // Reloading the same project can replace the writer without restarting the effect.
-        if (!writer.isCurrent()) continue;
-        const previous = current.current;
-        publish(next);
-        if (requestsChanged(next, previous)) advance();
-      } catch {
-        if (!isCurrent()) return;
-        if (!writer.isCurrent()) continue;
-        publish({ ...current.current, error: "暂时无法读取已提交的协作请求。" });
-      }
-      return;
+    loaded.current = null;
+    const writer = handle.bindWriter();
+    const isCurrent = () => writer.isCurrent() && readSequence.current === sequence;
+    const previous = current.current;
+    let next: RequestList;
+    try { next = await readBuildRequests(projectId); }
+    catch { next = { ...previous, error: "暂时无法读取已提交的协作请求。" }; }
+    if (isCurrent()) {
+      loaded.current = { handle, requests: next, isCurrent: writer.isCurrent };
+      publish(next);
+      if (!next.error && requestsChanged(next, previous)) advance();
     }
   }
 
@@ -61,8 +70,12 @@ export function useAgentInbox(projectId: string | undefined, handle: SessionHand
     const reload = () => void refresh(projectId, handle);
     const updates = listenForProjectUpdates(agentRequestUpdates, ({ data }) => { if (data === projectId) reload(); });
     reload();
-    return () => updates?.close();
-  }, [projectId, handle]);
+    return () => {
+      updates?.close();
+      ++readSequence.current;
+      loaded.current = null;
+    };
+  }, [projectId, handle, writerSignal]);
 
   function seen(owner: string) {
     let requests = seenByOwner.current.get(owner);
@@ -73,5 +86,5 @@ export function useAgentInbox(projectId: string | undefined, handle: SessionHand
     return requests;
   }
 
-  return { requests, read: () => current.current, publish, reset, refresh, seen };
+  return { requests, ready: (handle: SessionHandle) => loaded.current?.handle === handle && loaded.current.isCurrent() ? loaded.current.requests : undefined, read: () => current.current, publish, reset, refresh, seen };
 }

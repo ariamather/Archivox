@@ -8,7 +8,7 @@ import {
   intersectSectionBounds, isEmptySectionBounds, matchesSectionState, sectionFaceIndices, sectionNeighborPosition, sectionVoxelResolver,
   type SectionAxis, type SectionFaceGeometry, type SectionFaceIndex, type SectionPoint, type SectionSign,
   type SectionVoxel, type SectionVoxelResolver, type SectionVoxelShape,
-} from "./sectionCapMesh.ts";
+} from "./voxelFaces.ts";
 
 export type SectionSceneLookup = Pick<SceneQueryHandle, "token" | "blockAt">;
 

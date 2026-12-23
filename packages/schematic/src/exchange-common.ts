@@ -1,6 +1,7 @@
 import { compress, getTagType, Int32, read, TAG, TAG_TYPE, write, type CompoundTag, type ListTag } from "nbtify";
 import type { SceneBlock } from "../../core/src/index.ts";
 import type { SchematicDocument, SchematicSize } from "./index.ts";
+import type { Loss } from "./preflight.ts";
 import { checkJavaCompound, inflateSchematic, MAX_SCHEMATIC_FILE_BYTES } from "./nbt-limits.ts";
 
 export const AIR = "minecraft:air";
@@ -21,6 +22,8 @@ export interface BlueprintExportOptions {
 export interface BlueprintExportResult {
   readonly bytes: Uint8Array;
   readonly warnings: readonly string[];
+  /** When present, this is the complete loss summary, independent of warning text. */
+  readonly losses?: readonly Loss[];
   readonly command?: string;
 }
 

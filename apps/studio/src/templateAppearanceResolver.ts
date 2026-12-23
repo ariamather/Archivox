@@ -1,8 +1,8 @@
 import { dirtyScenePagesForCell, scenePageCoordsFromKey, scenePagePosition,
-  type Position, type SceneBlock, type ScenePageKey, type ScenePatchEffects } from "../../../packages/core/src/index.ts";
+  type Position, type ReadonlyScenePage, type SceneBlock, type ScenePageKey, type ScenePatchEffects } from "../../../packages/core/src/index.ts";
 import type { PageScene } from "./projectSceneProjection";
 import { blockTemplate, readTemplateAppearance, type TemplateAppearance } from "../../../packages/mod-resources/src/block-templates.ts";
-import { addTemplatePageEntry, replaceTemplatePageEntries, templatePageEntry, templatePagePositions,
+import { addTemplatePageEntry, replaceTemplatePageEntries, templatePageEntry, templatePageEntryAt, templatePagePositions,
   type TemplatePageEntries } from "./templatePageEntries.ts";
 
 const empty = new Map<SceneBlock, TemplateAppearance>();
@@ -101,6 +101,7 @@ type PendingTemplates = {
   snapshot: TemplateSnapshot;
   resolve(signal?: AbortSignal): Promise<ReadyTemplates>;
 };
+let nextTemplateVersion = 0;
 
 function sameAppearance(a?: TemplateAppearance, b?: TemplateAppearance) {
   if (a === b) return true;
@@ -114,9 +115,17 @@ function sameAppearance(a?: TemplateAppearance, b?: TemplateAppearance) {
 
 /** A frame retains its own immutable material lookup while later edits are decoded. */
 export class TemplateSnapshot {
+  readonly version = nextTemplateVersion++;
   readonly #entries: TemplatePageEntries<CachedEntry>;
   readonly #hidden: TemplatePageEntries<true> | undefined;
   readonly resolveTemplate: (block: SceneBlock) => TemplateAppearance | undefined;
+
+  readonly resolvePageTemplate = (page: ReadonlyScenePage, index: number, state: string) => {
+    const entry = templatePageEntryAt(this.#entries, page, index);
+    if (entry?.appearance && entry.block.state === state && sameEntity(entry.block.entity, page.blockAt(index)?.entity)) {
+      return entry.appearance;
+    }
+  };
 
   constructor(entries: TemplatePageEntries<CachedEntry> = new Map(),
     pending?: { hidden: TemplatePageEntries<true>; lookup: TemplateSnapshot["resolveTemplate"] }) {
@@ -240,7 +249,9 @@ export async function prepareQueryTemplates(scene: PageScene, dataVersion?: numb
   const work = collectSceneTemplates(scene, dataVersion);
   const { snapshot, count } = work.ready ? work : await work.resolve(signal);
   signal?.throwIfAborted();
-  return { resolveTemplate: count ? snapshot.resolveTemplate : emptyLookup, templateCount: count, templatesReady: true,
+  return { resolveTemplate: count ? snapshot.resolveTemplate : emptyLookup,
+    resolvePageTemplate: count ? snapshot.resolvePageTemplate : emptyLookup, templateVersion: snapshot.version,
+    templateCount: count, templatesReady: true,
     mayHaveTemplate: (state: string) => Boolean(blockTemplate(state, dataVersion)) };
 }
 

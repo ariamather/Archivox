@@ -1,5 +1,4 @@
 import { useEffect, useInsertionEffect, useMemo, useRef, useState } from "react";
-import type { SceneBlock } from "../../../../packages/core/src/index.ts";
 import { perf, type PerfSceneToken } from "../perf.ts";
 import { emptyScene, type PageScene } from "../projectSceneProjection.ts";
 import { overlayPageScene } from "./viewportPageScene.ts";
@@ -33,7 +32,7 @@ export function useViewportModule() {
   return viewport;
 }
 
-const noChanges: readonly SceneBlock[] = [];
+const noChanges: Parameters<typeof overlayPageScene>[1] = [];
 
 export function useViewportScene(resetKey: string, source: PageScene = emptyScene, changes = noChanges, token?: PerfSceneToken) {
   const committed = useRef<{ resetKey: string; scene: PageScene }>(undefined);

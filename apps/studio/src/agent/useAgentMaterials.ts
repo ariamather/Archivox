@@ -2,13 +2,14 @@ import { usePublishedRenderReadiness } from "./renderReadiness.ts";
 import { useCallback, useMemo, useRef } from "react";
 import type { BuildBlockCatalog } from "../../../../packages/agent-tools/src/build-operations";
 import { writableAgentCatalog } from "@voxel/workflow-kernel/agentMaterialsCatalog";
+import type { BlockResource } from "../../../../packages/mod-resources/src/index.ts";
 import { defaultBlockProperties } from "../blockColors";
 import { useModCatalog } from "../modCatalog";
-import { vanillaKey, type LibrarySnapshot } from "../resourceLibrary";
+import { vanillaKey } from "../resourceLibrary";
 
-function catalogPreviews(catalog: LibrarySnapshot | null) {
-  return new Map(catalog?.blocks.flatMap(block =>
-    block.preview ? [[block.id, { ...block.preview, defaults: block.agent?.defaults ?? defaultBlockProperties(block.id) }] as const] : []));
+function resourcePreviews(blocks?: readonly BlockResource[]) {
+  return new Map(blocks?.flatMap(({ id, preview, agent }) =>
+    preview ? [[id, { ...preview, defaults: agent?.defaults ?? defaultBlockProperties(id) }] as const] : []));
 }
 
 export function useAgentMaterials() {
@@ -17,11 +18,11 @@ export function useAgentMaterials() {
   const baseLoading = !initialMaterialsReady || libraryActions.baseNotice.startsWith("正在");
   const previousWritable = useRef<BuildBlockCatalog>(undefined);
   const blockCatalog = useMemo(() => writableAgentCatalog(catalog?.blocks, previousWritable.current), [catalog]);
-  const previews = useMemo(() => catalogPreviews(catalog), [catalog]);
+  const previews = useMemo(() => resourcePreviews(catalog?.blocks), [catalog]);
   const settle = useCallback(async (signal?: AbortSignal) => {
     const settled = await readSettledCatalog(signal);
     return {
-      previews: settled === catalog ? previews : catalogPreviews(settled),
+      previews: settled === catalog ? previews : resourcePreviews(settled?.blocks),
       baseMaterials: settled?.sources.some(source => source.key === vanillaKey) ? vanillaKey : "unavailable",
     };
   }, [readSettledCatalog, catalog, previews]);

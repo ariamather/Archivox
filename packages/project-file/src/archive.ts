@@ -1,5 +1,4 @@
-import { Inflate, zipSync, type Zippable } from "fflate";
-import { measureEncodedArchive } from "./encodedSize.ts";
+import { Inflate } from "fflate";
 
 const mib = 1024 * 1024;
 
@@ -32,7 +31,6 @@ export type Entries = Map<EntryName, Uint8Array>;
 
 export const maxArchiveEntries = 8;
 export const zipEndBytes = 22;
-export { archiveEntryBound } from "./encodedSize.ts";
 
 const crcTable = Uint32Array.from({ length: 256 }, (_, index) => {
   let value = index;
@@ -74,24 +72,6 @@ function checkZipSize(size: number) {
   if (size > MAX_PROJECT_FILE_BYTES) throw new ProjectArchiveBudgetError("工程包文件最多为 128 MiB。", "compressed ZIP bytes", size, maxArchiveBytes);
 }
 
-export function writeArchive(entries: Entries): Uint8Array {
-  let total = 0;
-  const files: Zippable = {};
-  for (const [name, bytes] of entries) {
-    checkEntrySize(name, bytes.byteLength);
-    total += bytes.byteLength;
-    files[name] = [bytes, { level: name.startsWith("source.") ? 0 : 3 }];
-  }
-  checkTotalSize(total);
-  const bytes = zipSync(files, { mtime: new Date(1980, 0, 1) });
-  checkZipSize(bytes.byteLength);
-  return bytes;
-}
-
-export function measureArchive(entries: Entries) {
-  return measureEncodedArchive(entries, writeArchive(entries));
-}
-
 type ArchiveEntry = { name: EntryName; length: number; packed: Uint8Array; method: number; checksum: number };
 
 function invalidZip(): never {
@@ -129,7 +109,8 @@ export function readArchive(bytes: Uint8Array): Map<EntryName, () => Uint8Array>
   // Project archives use a single-disk ZIP with fixed names and no extras,
   // comments, encryption, descriptors, or ZIP64 records.
   const end = bytes.byteLength - zipEndBytes;
-  if (end < 0 || u32(end) !== 0x0605_4b50 || u32(end + 4) !== 0 || u16(end + 20) !== 0) invalidZip();
+  if (end < 0 || u32(0) !== 0x0403_4b50) invalidZip();
+  if (u32(end) !== 0x0605_4b50 || u32(end + 4) !== 0 || u16(end + 20) !== 0) invalidZip();
   const count = u16(end + 10);
   const directory = u32(end + 16);
   if (count < 3 || count > maxArchiveEntries || u16(end + 8) !== count || directory + u32(end + 12) !== end) invalidZip();

@@ -4,7 +4,7 @@ import { integerInRange } from "../../../packages/core/src/workflowNumbers.ts";
 import { programLimits } from "@voxel/workflow-kernel/agentProgramsModel";
 import { ProgramUploads, readUploadId } from "./agentProgramsUpload.ts";
 import { runProgramUploadWorker } from "./agentProgramsWorker.ts";
-import type { EditGuards } from "../../../packages/agent-tools/src/edit-transaction.ts";
+import { type EditGuards } from "../../../packages/agent-tools/src/edit-transaction.ts";
 import { agentLibrary, runAgentOperation, windowKey } from "./agentOperations.ts";
 import { prepareProgramEdit, type EditHost } from "./agentEditCandidates.ts";
 import { workflowDigest } from "./workflowRunState.ts";

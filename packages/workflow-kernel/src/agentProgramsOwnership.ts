@@ -8,10 +8,10 @@ import type { TemplateIntent } from "./agentProgramsV2Templates.ts";
 import { connectedBlockState } from "../../mod-resources/src/state-connections.ts";
 import { horizontalOffsets } from "../../mod-resources/src/state-rotation.ts";
 import { assertOccupiedCopycatByte } from "../../mod-resources/src/template-profiles.ts";
-import { AIR } from "../../schematic/src/exchange-common.ts";
+import { AIR } from "@voxel-studio/schematic/nbt";
 import { compareBuildPositions as order, buildPositionKey, containsBuildPosition } from "./buildInspection.ts";
 import { appendIndexed, compareWorkflowText } from "../../core/src/workflowGeometry.ts";
-import { assertProgramWrite, expandedProgramExtent, programLimits, validBuildPosition } from "./agentProgramsModel.ts";
+import { assertProgramWrite, expandedProgramExtent, programLimits, programWriteLimit, validBuildPosition } from "./agentProgramsModel.ts";
 import { WorkflowCompileError, workflowEngineLimits, workflowWriteTarget, type WorkflowCompileDiagnostic, type CompileWorkflowCandidateRequest, type workflowBudget, type workflowMaterials } from "./agentProgramsV2Model.ts";
 
 type Layer = OwnedSpan["under"][number];
@@ -118,8 +118,10 @@ export function createWorkflowOwnership(
   }
 
   let extent = { ...scope.projectBounds.max };
+  const checkWorkflowExtent = scope.expandable && !request.standalone;
+  const limit = request.standalone ? programWriteLimit(scope) : undefined;
   function canWrite(position: Position, skipOutside = true): boolean {
-    try { assertProgramWrite(scope, position); }
+    try { assertProgramWrite(scope, position, limit); }
     catch (error) { if (skipOutside && error instanceof RangeError) return false; throw writeBoundaryError(position, error); }
     return true;
   }
@@ -147,7 +149,7 @@ export function createWorkflowOwnership(
     if (!changes.has(key) && changes.size >= programLimits.maxChanges) {
       throw new RangeError(`A workflow candidate can touch at most ${programLimits.maxChanges} distinct cells.`);
     }
-    if (scope.expandable) extent = expandedProgramExtent(extent, draft.position);
+    if (checkWorkflowExtent) extent = expandedProgramExtent(extent, draft.position);
     // Reinstating the shell through this part's overlay releases its claim, including during draft repair.
     if (review && !template && last(draft.layers).partId === partId) {
       const below = draft.layers.at(-2);
@@ -233,7 +235,7 @@ export function createWorkflowOwnership(
     if (!insideGuide(position)) {
       return rejectWrite(writableOnly, () => ownershipError(position, `Position (${buildPositionKey(position)}) falls outside target guide ${request.guideId}.`));
     }
-    if (scope.expandable) expandedProgramExtent(scope.projectBounds.max, position);
+    if (checkWorkflowExtent) expandedProgramExtent(scope.projectBounds.max, position);
     if (intent.kind === "place" && reservedForCirculation(position, guarded === "group" ? AIR : intent.state, guarded === "group")) {
       return rejectWrite(writableOnly, () => ownershipError(position, `Position (${buildPositionKey(position)}) is reserved for circulation.`));
     }
@@ -342,7 +344,7 @@ export function createWorkflowOwnership(
     budget.visit();
     if (!canWrite(position, !required)) return false;
     if (insideGuide(position, budget.visit)) {
-      if (scope.expandable) expandedProgramExtent(scope.projectBounds.max, position);
+      if (checkWorkflowExtent) expandedProgramExtent(scope.projectBounds.max, position);
       return true;
     }
     rejectWrite(!required, () => ownershipError(position, `Position (${buildPositionKey(position)}) falls outside target guide ${request.guideId}.`));
@@ -402,7 +404,7 @@ export function createWorkflowOwnership(
       if (!changes.has(key) && changes.size + ++newCells > programLimits.maxChanges) {
         throw new RangeError(`A workflow candidate can touch at most ${programLimits.maxChanges} distinct cells.`);
       }
-      if (scope.expandable) nextExtent = expandedProgramExtent(nextExtent, position);
+      if (checkWorkflowExtent) nextExtent = expandedProgramExtent(nextExtent, position);
       settled?.(true);
     }
     for (const draft of plans) { budget.visit(); set({ ...draft, guarded: true }); }

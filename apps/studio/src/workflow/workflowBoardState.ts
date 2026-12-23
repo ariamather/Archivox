@@ -5,7 +5,8 @@ import type { WorkflowInspectionReport, WorkflowSceneState } from "../../../../p
 import type { ProjectWorkflowMode } from "../../../../packages/project-file/src/referenceAssets.ts";
 import type { WorkflowBoardDraft, WorkflowSeed } from "../workflowBoardModel.ts";
 import type { WorkflowCall } from "../workflowEndpoint.ts";
-import type { ProjectHead } from "../projectPersistenceProtocol.ts";
+import type { ProjectHead } from "../projectStore/records.ts";
+import type { ProjectLiveScope } from "../projectStore/scope.ts";
 import type { ExecutionRow } from "../workflowExecutionStorage.ts";
 import type { FloorScene } from "../WorkflowFloorPicker.tsx";
 import type { PaletteCatalog } from "../WorkflowPaletteStrip.tsx";
@@ -34,10 +35,11 @@ export type WorkflowBoardActions = {
   call: WorkflowCall;
   guards: () => WorkflowGuards;
   readAdvanceScope: () => { projectId: string; contextRevision: number; selectionKey: string };
+  bindReadScope: (signal?: AbortSignal) => ProjectLiveScope;
   readModelInput: () => WorkflowInputResolver | undefined;
   setSeed: (seed: WorkflowSeed) => void;
-  canReadApprovedViews: (report: WorkflowInspectionReport) => boolean;
-  reload: () => void;
+  canReadApprovedViews: (report: WorkflowInspectionReport, signal: AbortSignal) => Promise<boolean>;
+  reload: (signal: AbortSignal) => Promise<boolean>;
   archive: () => Promise<void>;
   unlock?: () => Promise<void>;
 };

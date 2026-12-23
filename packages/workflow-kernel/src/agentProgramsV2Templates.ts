@@ -4,7 +4,7 @@ import { blockTemplate, readMaterialEdit, reflectedTemplateCellsX, reflectedTemp
   type TemplateEdit } from "../../mod-resources/src/block-templates.ts";
 import type { BlockStateProperties } from "../../mod-resources/src/blockstates.ts";
 import { assertOccupiedCopycatByte, type TemplateProfile } from "../../mod-resources/src/template-profiles.ts";
-import { blockState, stateParts } from "../../schematic/src/exchange-common.ts";
+import { blockState, stateParts } from "@voxel-studio/schematic/nbt";
 import type { workflowMaterials } from "./agentProgramsV2Model.ts";
 import type { TemplateOrientation } from "./agentProgramsV2Transform.ts";
 

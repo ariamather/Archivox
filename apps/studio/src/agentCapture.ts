@@ -1,69 +1,15 @@
 import type { ReadPin } from "./agent/router/readBinding.ts";
+import { awaitWithDeadline as awaitCapture, checkDeadline as checkCapture, createDeadline } from "./abortDeadline.ts";
 import { toBase64 } from "./nativeBridge";
-import type { FileSaveBoundary } from "./projectFiles";
+import type { AgentFileSave, FileSaveBoundary } from "./projectFiles";
 
-type CheckClock = () => void;
-const clocks = new WeakMap<AbortSignal, CheckClock[]>();
+export { awaitCapture, checkCapture };
+export {
+  combineDeadlineSignals as captureSignal, deadlineStopped as captureStopped, inheritDeadline as inheritCaptureDeadline,
+} from "./abortDeadline.ts";
 
 export function captureDeadline(at: number, message = "工作台工具调用已超时。") {
-  const controller = new AbortController();
-  const { signal } = controller;
-  let timer: ReturnType<typeof setTimeout>;
-  function check() {
-    if (Date.now() >= at) controller.abort(new DOMException(message, "TimeoutError"));
-  }
-  function dispose() { clearTimeout(timer); }
-  function renew(next: number) {
-    check();
-    if (signal.aborted) return false;
-    at = Math.max(at, next);
-    dispose();
-    timer = setTimeout(check, Math.max(0, at - Date.now()));
-    return true;
-  }
-  clocks.set(signal, [check]);
-  renew(at);
-  return { signal, dispose, renew };
-}
-
-export function captureSignal(first?: AbortSignal, second?: AbortSignal) {
-  if (!first || !second || first === second) return first ?? second;
-  const signal = AbortSignal.any([first, second]);
-  clocks.set(signal, [...(clocks.get(first) ?? []), ...(clocks.get(second) ?? [])]);
-  return signal;
-}
-
-export function inheritCaptureDeadline(source: AbortSignal, signal?: AbortSignal) {
-  const check = clocks.get(source);
-  if (signal && check) clocks.set(signal, check);
-}
-
-export function captureStopped(signal?: AbortSignal) {
-  if (!signal) return false;
-  clocks.get(signal)?.forEach(check => check());
-  return signal.aborted;
-}
-
-export function checkCapture(signal?: AbortSignal) {
-  captureStopped(signal);
-  signal?.throwIfAborted();
-}
-
-export function awaitCapture<T>(work: PromiseLike<T>, signal?: AbortSignal): Promise<T> {
-  if (!signal) return Promise.resolve(work);
-  return new Promise<T>((resolve, reject) => {
-    const finish = () => signal.removeEventListener("abort", abort);
-    const abort = () => {
-      finish();
-      reject(signal.reason);
-    };
-    if (captureStopped(signal)) abort();
-    else signal.addEventListener("abort", abort, { once: true });
-    Promise.resolve(work).then(value => { finish(); resolve(value); }, error => { finish(); reject(error); });
-  }).then(value => {
-    checkCapture(signal);
-    return value;
-  });
+  return createDeadline(at, message);
 }
 
 class DetachedCaptureQueue {
@@ -130,7 +76,7 @@ type SavedPng = { filename: string; downloaded: boolean };
 export type PreparedPng = {
   verify: () => Promise<void>;
   read: () => Promise<object & PngImage>;
-  save: (claim: () => Promise<void>, begin: () => void) => Promise<object & SavedPng>;
+  save: (claim: () => Promise<void>, begin: () => void, agent?: AgentFileSave) => Promise<object & SavedPng>;
   release: () => void;
 };
 type SavePng = (bytes: Uint8Array, boundary: FileSaveBoundary) => Promise<boolean>;
@@ -168,10 +114,11 @@ function preparedPng(initial: Uint8Array, guard: CaptureGuard, metadata: object,
       await verify();
       return { ...metadata, image: { mimeType: "image/png", data: toBase64(ownedBytes()) } };
     },
-    async save(claim, begin) {
+    async save(claim, begin, agent) {
       await verify();
       const data = ownedBytes();
       const downloaded = await save(data, {
+        agent,
         async prepare() {
           await verify();
           await guard.saveCheck?.();

@@ -1,5 +1,6 @@
 import type { AgentBuildBinding } from "./agent/useAgentScope.ts";
 import type { ExecutionRow } from "./workflowExecutionStorage.ts";
+import { sameUnitVersion } from "../../../packages/agent-tools/src/unit-binding.ts";
 
 export class ReadPublicationChanged extends Error {}
 
@@ -15,7 +16,8 @@ export function publicationPin(acquire: () => Publication, beforeDelivery: ReadP
   const { model, resources, snapshot } = publication;
   function verifyPresentation(current: Publication) {
     if (!publication.isCurrentSession() || current.snapshot.pageScene !== snapshot.pageScene ||
-        current.model.scopeKey !== model.scopeKey || current.scope.selectionRevision !== publication.scope.selectionRevision) {
+        current.model.scopeKey !== model.scopeKey || current.scope.selectionRevision !== publication.scope.selectionRevision ||
+        !sameUnitVersion(current.model.buildContext.unitScope, model.buildContext.unitScope)) {
       throw new ReadPublicationChanged("选区或工程已更改，请重新读取。");
     }
     if (current.resources.previews !== resources.previews || current.resources.catalog !== resources.catalog ||

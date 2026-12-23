@@ -32,7 +32,8 @@ export async function resolveSceneTarget(pin: ReadPin, call: ToolCall, args: Rec
   const id = args.previewId;
   if (id === undefined) return base;
   if (typeof id !== "string" || !integerInRange(id.length, 1, 80)) throw new Error("预览 ID 无效。");
-  const host: EditHost = { ...agentAuthority(call, snapshot.projectId), verify: pin.verify,
+  const authority = agentAuthority(call, snapshot.projectId);
+  const host: EditHost = { ...authority, signal: call.signal, verify() { authority.verify(); pin.verify(); },
     read: () => ({ build: pin.model.buildContext, selection: pin.scope }) };
   const preview = await inspectEditCandidate(host, id);
   pin.beforeDelivery(preview.durable);

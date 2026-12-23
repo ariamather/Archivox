@@ -4,7 +4,7 @@ import { integerInRange } from "../../../packages/core/src/workflowNumbers.ts";
 import { isWorkflowObject as record, matchingFields } from "../../../packages/core/src/workflowGeometry.ts";
 import { replicationCheckLimit } from "../../../packages/core/src/workflowReplicationValidation.ts";
 import type { WorkflowNodeAgentContract } from "../../../packages/core/src/workflowModules/types.ts";
-import type { WorkflowCall, WorkflowCaller } from "./workflowEndpoint.ts";
+import { workflowStorageStop, type WorkflowCall, type WorkflowCaller } from "./workflowEndpoint.ts";
 
 type Wire = Record<string, unknown>;
 type StageBinding = { projectId: string; contextRevision: number; selectionKey?: string };
@@ -61,6 +61,8 @@ export function workflowAdvanceTransport(call: WorkflowCall, caller: WorkflowCal
     if (start && readScope && !sameScope(start, readScope())) throw conflict();
   }
   function accept(state: Wire) {
+    const error = workflowReplyError(state.error);
+    if (error) throw error;
     start = acceptWrittenScope(start, readScope?.(), state);
     verify();
     return state;
@@ -71,19 +73,24 @@ export function workflowAdvanceTransport(call: WorkflowCall, caller: WorkflowCal
       signal.throwIfAborted();
       verify();
       const state = await call("workflow.get", query, caller, signal);
+      signal.throwIfAborted();
+      const error = workflowReplyError(state.error);
+      if (error) throw error;
       verify();
       return state;
     },
     async step(args: WorkflowAdvanceStep, signal: AbortSignal) {
       signal.throwIfAborted();
       verify();
-      return accept(await call("workflow.step", { ...args, compact: false }, caller, signal));
+      const state = await call("workflow.step", { ...args, compact: false }, caller, signal);
+      signal.throwIfAborted();
+      return accept(state);
     },
   };
 }
 
 function acceptWrittenScope(before: StageBinding | undefined, current: StageBinding | undefined, reply: Wire) {
-  if (!before || !current || reply.error || !record(reply.guards) ||
+  if (!before || !current || !record(reply.guards) ||
       !matchingFields(before, current, ["projectId", "selectionKey"]) ||
       reply.guards.projectId !== current.projectId || reply.guards.contextRevision !== current.contextRevision) return before;
   return current;
@@ -103,10 +110,18 @@ function asCommand(value: unknown): WorkflowAdvanceCommand[] {
 
 function wireError(value: unknown) {
   if (!record(value) || typeof value.message !== "string") return;
-  return { message: value.message, code: value.code };
+  return { message: value.message, code: value.code, cause: value.cause };
+}
+
+export function workflowReplyError(value: unknown) {
+  if (value instanceof Error) return value;
+  const detail = wireError(value);
+  if (detail) return Object.assign(new Error(detail.message, { cause: detail.cause }), { code: detail.code });
 }
 
 function snapshot(state: Wire): Snapshot | undefined {
+  const error = workflowReplyError(state.error);
+  if (error) throw error;
   if (state.run === null) return;
   const { run, revision, contextRevision } = state;
   if (!record(run) || typeof run.runId !== "string" || typeof run.projectId !== "string" ||
@@ -230,8 +245,8 @@ async function namedRepair(current: Snapshot, commands: readonly WorkflowAdvance
   if (!command || current.run.preset !== "replication" || current.node?.status !== "awaiting_review") return;
   const page = await read(signal, { review: { scopeId: "root", limit: replicationCheckLimit } });
   signal.throwIfAborted();
-  const error = wireError(page.error);
-  if (error) throw Object.assign(new Error(error.message), { code: error.code });
+  const error = workflowReplyError(page.error);
+  if (error) throw error;
   const { runId, expectedRunVersion, expectedRevision, expectedContextRevision } = current.binding;
   if (!matchingFields(page, { runId, runVersion: expectedRunVersion, revision: expectedRevision,
     contextRevision: expectedContextRevision }, ["runId", "runVersion", "revision", "contextRevision"])) throw conflict();
@@ -283,16 +298,15 @@ function assertResolved(choice: Input, commands: readonly WorkflowAdvanceCommand
 }
 
 function isConflict(error: unknown) {
-  if (typeof error !== "object" || error === null) return false;
-  const { code, current, message } = error as Wire;
-  return ["workflow_conflict", "workflow_project_changed", "project_conflict", "conflict"].some(value => code === value) ||
-    current !== undefined || typeof message === "string" && message.startsWith("Workflow or project changed.");
+  return record(error) && ["workflow_conflict", "workflow_project_changed", "project_conflict", "conflict"].some(code => code === error.code);
 }
 
 function isInterruptedWrite(error: unknown) {
-  const detail = wireError(error);
-  return error instanceof TypeError || ["transport_error", "timeout", "result_unknown"].some(code => code === detail?.code) ||
-    detail?.message.startsWith("工程提交结果尚未确认") === true;
+  return record(error) && ["transport_error", "timeout", "result_unknown"].some(code => code === error.code);
+}
+
+function isCancelled(error: unknown) {
+  return error instanceof DOMException && error.name === "AbortError";
 }
 
 async function writeStep(options: WorkflowAdvanceOptions, args: WorkflowAdvanceStep) {
@@ -301,8 +315,8 @@ async function writeStep(options: WorkflowAdvanceOptions, args: WorkflowAdvanceS
     signal.throwIfAborted();
     const reply = await step(args, signal);
     signal.throwIfAborted();
-    const error = wireError(reply.error);
-    if (error) throw Object.assign(new Error(error.message), { code: error.code });
+    const error = workflowReplyError(reply.error);
+    if (error) throw error;
     return reply;
   };
   try {
@@ -310,7 +324,7 @@ async function writeStep(options: WorkflowAdvanceOptions, args: WorkflowAdvanceS
   } catch (error) {
     signal.throwIfAborted();
     // An uncertain write or CAS can have a final receipt. Replay exactly once using the original arguments.
-    if (!isConflict(error) && !isInterruptedWrite(error)) throw error;
+    if (isCancelled(error) || !isConflict(error) && !isInterruptedWrite(error)) throw error;
     return write();
   }
 }
@@ -348,13 +362,13 @@ export async function advanceWorkflow(options: WorkflowAdvanceOptions): Promise<
     signal.throwIfAborted();
     const state = await read(signal);
     signal.throwIfAborted();
-    const error = wireError(state.error);
-    if (error) throw Object.assign(new Error(error.message), { code: error.code });
     return snapshot(state);
   }
 
   try {
+    signal.throwIfAborted();
     current = await openingSnapshot(options.initial, refresh);
+    signal.throwIfAborted();
     if (!current) return stop("no_run");
     const limit = stepBudget(current);
     for (let count = 0; count < limit; count++) {
@@ -363,6 +377,7 @@ export async function advanceWorkflow(options: WorkflowAdvanceOptions): Promise<
       const commands = selectCommands(current);
       if (!commands.length) return unavailable(current);
       options.onNode?.(current.nodeId);
+      signal.throwIfAborted();
       let choice = defaultInput(current, commands) ?? ordinaryReviewRepair(current, commands) ?? await namedRepair(current, commands, options);
       // Let the caller supply already prepared input for an execute whose runner can also use defaults.
       const author = !choice ? authorCommands(current, commands) :
@@ -386,6 +401,11 @@ export async function advanceWorkflow(options: WorkflowAdvanceOptions): Promise<
       const next = snapshot(reply);
       const advanced = verifyReceipt(current, next);
       current = next!;
+      const storage = reply.stopReason;
+      if (workflowStorageStop(storage)) {
+        return stop(storage.code === "tool_capacity" ? "blocked" : "error", current,
+          { nodeId: storage.nodeId ?? command.nodeId, message: storage.message });
+      }
       const inputError = wireError(reply.inputError);
       if (inputError) return stop("input_required", current, { message: inputError.message, required: requiredInputs(current, commands), commands });
       if (!advanced) return stop("no_progress", current, { message: noProgress });
@@ -393,7 +413,7 @@ export async function advanceWorkflow(options: WorkflowAdvanceOptions): Promise<
     return current.nodeId === null ? stop("completed", current) :
       stop("budget", current, { message: "本次已达到工作流推进上限。可从已保存进度继续。" });
   } catch (error) {
-    if (signal.aborted) return stop("cancelled", current);
+    if (signal.aborted || isCancelled(error)) return stop("cancelled", current);
     if (isConflict(error)) return stop("conflict", current, { message: workflowChanged });
     const detail = wireError(error);
     const message = detail?.message ?? "无法推进工作流。";

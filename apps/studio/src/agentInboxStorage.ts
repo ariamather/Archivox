@@ -28,21 +28,28 @@ export function pendingBuildRequestIndex(tx: IDBTransaction, projectId: string) 
   };
 }
 
-type InboxWrite<T> = { tx: IDBTransaction; state: InboxState; finish: (result: T) => void; reject: (reason: string) => void };
+type InboxWrite<T> = { tx: IDBTransaction; state: InboxState; finish: (result: T) => void; reject: (reason: string) => void;
+  verifyCurrent: () => boolean };
 
-export async function writeInbox<T>(projectId: string, stores: string[], write: (task: InboxWrite<T>) => void): Promise<T> {
+export async function writeInbox<T>(projectId: string, stores: string[], write: (task: InboxWrite<T>) => void,
+  verify?: () => void): Promise<T> {
   const db = await agentDatabase();
   return new Promise((resolve, reject) => {
     const tx = db.transaction([...new Set([agentInboxStore, "deleted-projects", agentRequestStore, ...stores])], "readwrite", { durability: "strict" });
     let result: T;
-    let reason: string | undefined;
-    const fail = (message: string) => { reason = message; tx.abort(); };
+    let failure: unknown;
+    function abort(reason: unknown) { failure = reason; tx.abort(); }
+    function verifyCurrent() {
+      try { verify?.(); return true; }
+      catch (error) { abort(error); return false; }
+    }
+    const fail = (message: string) => abort(new Error(message));
     const deleted = tx.objectStore("deleted-projects").getKey(projectId);
     deleted.onsuccess = () => {
       if (deleted.result !== undefined) return fail("协作所属工程已删除。");
       const read = tx.objectStore(agentInboxStore).get(projectId);
       read.onsuccess = () => {
-        const apply = (state: InboxState) => write({ tx, state, finish: value => { result = value; }, reject: fail });
+        const apply = (state: InboxState) => write({ tx, state, finish: value => { result = value; }, reject: fail, verifyCurrent });
         if (read.result) { apply(read.result as InboxState); return; }
         const { index, range } = pendingBuildRequestIndex(tx, projectId);
         const count = index.count(range);
@@ -50,12 +57,13 @@ export async function writeInbox<T>(projectId: string, stores: string[], write: 
       };
     };
     tx.oncomplete = () => resolve(result);
-    tx.onabort = () => reject(reason ? new Error(reason) : tx.error ?? new Error("无法保存协作状态。"));
+    tx.onabort = () => reject(failure ?? tx.error ?? new Error("无法保存协作状态。"));
   });
 }
 
-export function appendInboxCard(projectId: string, card: InboxCard) {
-  return writeInbox<boolean>(projectId, [], ({ tx, state, finish }) => {
+export function appendInboxCard(projectId: string, card: InboxCard, verify: () => void) {
+  return writeInbox<boolean>(projectId, [], ({ tx, state, finish, verifyCurrent }) => {
+    if (!verifyCurrent()) return;
     if (card.kind === "publish" && state.offeredRevision === card.revision) {
       finish(false);
       return;
@@ -63,7 +71,7 @@ export function appendInboxCard(projectId: string, card: InboxCard) {
     const cards = [...state.cards, card].slice(-40);
     tx.objectStore(agentInboxStore).put({ ...state, cards, ...(card.kind === "publish" ? { offeredRevision: card.revision } : {}) });
     finish(true);
-  });
+  }, verify);
 }
 
 export function acknowledgeInboxRequests(projectId: string, ids: readonly string[]) {
@@ -82,8 +90,8 @@ export function acknowledgeInboxRequests(projectId: string, ids: readonly string
   });
 }
 
-export function completeInboxRequests(projectId: string, ids: readonly string[], version: number) {
-  return writeInbox<BuildRequestSummary[]>(projectId, [agentRequestStore], ({ tx, state, finish, reject }) => {
+export function completeInboxRequests(projectId: string, ids: readonly string[], version: number, verify: () => void) {
+  return writeInbox<BuildRequestSummary[]>(projectId, [agentRequestStore], ({ tx, state, finish, reject, verifyCurrent }) => {
     if (state.finished || state.version !== version) return reject("协作上下文已更改，请重新读取。");
     const requests = tx.objectStore(agentRequestStore);
     const rows: BuildRequestSummary[] = [];
@@ -94,6 +102,7 @@ export function completeInboxRequests(projectId: string, ids: readonly string[],
         if (row?.projectId !== projectId || row.pending !== 1) return reject("请求不存在或已结束，请重新读取协作上下文。");
         rows.push(row);
         if (rows.length !== ids.length) return;
+        if (!verifyCurrent()) return;
         const now = Date.now();
         const completed = rows.map(row => ({ ...row, pending: 0 as const, readAt: row.readAt ?? now, completedAt: now }));
         for (const item of completed) requests.put(item);
@@ -101,7 +110,7 @@ export function completeInboxRequests(projectId: string, ids: readonly string[],
         finish(completed);
       };
     }
-  });
+  }, verify);
 }
 
 export function finishInbox(projectId: string) {

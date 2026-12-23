@@ -15,6 +15,7 @@ export function plannedOpenings(plan: NonNullable<WorkflowSceneState["interiorPl
 export interface StarterJob {
   partId: string;
   guideId: string;
+  roles: Set<string>;
   cells: ({ position: Position; state: string } | { position: Position; apertureId: string })[];
 }
 
@@ -37,20 +38,24 @@ export function starterJobs(phase: NodeConfigMap["build"]["phase"], scene: Workf
   function job(id: string) {
     let current = jobs.get(id);
     if (!current) {
-      current = { partId: id, guideId: id, cells: [] };
+      current = { partId: id, guideId: id, roles: new Set(), cells: [] };
       jobs.set(id, current);
     }
     return current;
   }
   const reserved = phase !== "interior" && scene.interiorPlan ? plannedOpenings(scene.interiorPlan) : [];
-  function put(id: string, x: number, y: number, z: number, state: string) {
+  function put(id: string, x: number, y: number, z: number, state: string, roleId?: string) {
     const position = { x, y, z };
-    if (!reserved.some(box => containsPoint(box, position))) job(id).cells.push({ position, state });
+    if (reserved.some(box => containsPoint(box, position))) return;
+    const part = job(id);
+    if (roleId) part.roles.add(roleId);
+    part.cells.push({ position, state });
   }
   if (phase !== "interior") {
     const shell = preset === "replication" ? macro.guides.find(guide => guide.guideId === "shell") : undefined;
     if (preset === "replication" && shell?.boxes.length !== 1) throw new Error("自定义外墙需要对应的建造程序。");
     const { min, max } = shell?.boxes[0] ?? mass;
+    const stride = macro.bays?.find(b => b.guideId === "shell" && b.axis === "x")?.stride ?? 4;
     const centerX = Math.floor((min.x + max.x) / 2);
     const floor = role("@floor"), roof = role("@roof"), wall = role("@wall"), window = role("@window");
     for (const id of ["ground-floor", "upper-floor", "roof"]) {
@@ -58,7 +63,7 @@ export function starterJobs(phase: NodeConfigMap["build"]["phase"], scene: Workf
       if (!guide) throw new Error("预设缺少导引 " + id);
       for (const { min, max } of guide.boxes) for (let z = min.z; z <= max.z; z++) {
         for (let y = min.y; y <= max.y; y++) for (let x = min.x; x <= max.x; x++) {
-          put(id, x, y, z, id === "roof" ? roof : floor);
+          put(id, x, y, z, id === "roof" ? roof : floor, id === "roof" ? "@roof" : "@floor");
         }
       }
     }
@@ -77,9 +82,10 @@ export function starterJobs(phase: NodeConfigMap["build"]["phase"], scene: Workf
             put("shell", x, y, z, fullState("minecraft:oak_door", { facing: "south", half: offset === 0 ? "lower" : "upper",
               hinge: "left", open: "false", powered: "false" }));
           } else {
-            const windowBay = frontOrBack ? Math.abs(x - centerX) % 4 === 2 : z === Math.floor((min.z + max.z) / 2);
+            const windowBay = frontOrBack ? Math.abs(x - centerX) % stride === Math.floor(stride / 2) : z === Math.floor((min.z + max.z) / 2);
             const corner = (x === min.x || x === max.x) && frontOrBack;
-            put("shell", x, y, z, offset === 1 && windowBay && !corner ? window : wall);
+            const glazed = offset === 1 && windowBay && !corner;
+            put("shell", x, y, z, glazed ? window : wall, glazed ? "@window" : "@wall");
           }
         }
       }
@@ -101,12 +107,12 @@ export function starterJobs(phase: NodeConfigMap["build"]["phase"], scene: Workf
     const stairState = fullState(stairBlock, { facing: "south", half: "bottom", shape: "straight", waterlogged: "false" });
     for (let z = staircase.min.z; z <= staircase.max.z; z++) {
       const y = staircase.min.y + z - staircase.min.z;
-      for (let below = staircase.min.y; below < y; below++) put("stair", staircase.min.x, below, z, wood);
-      put("stair", staircase.min.x, y, z, stairState);
+      for (let below = staircase.min.y; below < y; below++) put("stair", staircase.min.x, below, z, wood, "@floor");
+      put("stair", staircase.min.x, y, z, stairState, "@floor");
     }
     for (const guide of interior.guides.filter(guide => guide.kind === "room")) {
       const { min, max } = guide.boxes[0];
-      put(guide.guideId, min.x + 1, min.y, max.z - 2, role("@furniture"));
+      put(guide.guideId, min.x + 1, min.y, max.z - 2, role("@furniture"), "@furniture");
     }
     for (const axis of interior.mechanicalAxes) {
       const diff = (["x", "y", "z"] as const).find(key => axis.from[key] !== axis.to[key]);
@@ -116,8 +122,8 @@ export function starterJobs(phase: NodeConfigMap["build"]["phase"], scene: Workf
       for (let n = low; n <= high; n++) {
         const p = { ...axis.from, [diff]: n };
         // A mounting block keeps the starter mechanism supported.
-        if (n === low) put("ground-room", p.x, p.y - 1, p.z, wood);
-        put(axis.guideId, p.x, p.y, p.z, shaft);
+        if (n === low) put("ground-room", p.x, p.y - 1, p.z, wood, "@floor");
+        put(axis.guideId, p.x, p.y, p.z, shaft, "@shaft");
       }
     }
   }

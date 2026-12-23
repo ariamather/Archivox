@@ -18,8 +18,9 @@ const structuredOperations = new Set(["template", "line", "bezier", "catenary", 
 structuredOperations.add("stairRun");
 structuredOperations.add("fieldShell");
 
-async function scopedGuest(request: CompileWorkflowCandidateRequest, geometry: ReturnType<typeof workflowGeometry>, deadline: number, wasmLocation?: string): Promise<void> {
-  const guest = await createConstructionGuest(wasmLocation, () => deadline, "Imports are unavailable in workflow construction programs.");
+async function scopedGuest(request: CompileWorkflowCandidateRequest, geometry: ReturnType<typeof workflowGeometry>, deadline: number,
+  { wasmLocation, wasmBinary }: WorkflowCompileOptions, reads?: Set<string>): Promise<void> {
+  const guest = await createConstructionGuest(wasmLocation, () => deadline, "Imports are unavailable in workflow construction programs.", wasmBinary);
   const { vm } = guest;
   const asynchronous = "Workflow construction and voxel.scope callbacks must be synchronous.";
   try {
@@ -72,7 +73,13 @@ async function scopedGuest(request: CompileWorkflowCandidateRequest, geometry: R
           return ((sample ^ (sample >>> 14)) >>> 0) / 0x100000000;
         });
         Object.defineProperty(api, "size", { enumerable: true, get: () => freeze(host.size()) });
-        api.palette = freeze(${JSON.stringify(roles)});
+        const bindings = ${JSON.stringify(roles)};
+        if (${!!reads}) {
+          for (const [name, value] of Object.entries(bindings)) {
+            Object.defineProperty(bindings, name, { enumerable: true, get() { host.paletteRead(name); return value; } });
+          }
+        }
+        api.palette = freeze(bindings);
         const numericArg = value => typeof value === "number" ? value : undefined;
         api.guide = freeze(id => {
           host.loftGuideLookup(typeof id === "string" && id.length <= 256 ? id : undefined);
@@ -134,6 +141,10 @@ async function scopedGuest(request: CompileWorkflowCandidateRequest, geometry: R
         return typeof result === "string" ? vm.newString(result) : vm.undefined;
       });
     }
+    if (reads) expose("paletteRead", id => {
+      reads.add(vm.getString(id));
+      return vm.undefined;
+    });
     expose("loftGuideLookup", id => {
       geometry.guideReads.read(primitive(id, 256));
       return vm.undefined;
@@ -191,6 +202,7 @@ async function compilePhase<T>(request: CompileWorkflowCandidateRequest, stage: 
 export async function compileWorkflowCandidate<Id extends string>(request: CompileWorkflowCandidateRequest<Id>,
   options: WorkflowCompileOptions = {}): Promise<WorkflowCandidate<Id>> {
   const { code, seed, engine, nodeId, projectId, baseMarker, baseGeneration, partId, guideId, palette } = request;
+  const reads = request.trackPaletteReads ? new Set<string>() : undefined;
   const { deadline, budget, ownership, diagnostics, geometry } = await compilePhase(request, "validation", async () => {
     validateCompileRequest(request);
     const timeout = options.timeoutMs ?? programLimits.timeoutMs;
@@ -201,7 +213,7 @@ export async function compileWorkflowCandidate<Id extends string>(request: Compi
       throw new Error("The workflow palette no longer matches the active block catalog.");
     }
     budget.check();
-    const materials = workflowMaterials(request.scope.blockCatalog, palette);
+    const materials = workflowMaterials(request.scope.blockCatalog, palette, reads);
     const ownership = createWorkflowOwnership(request, materials, budget);
     const diagnostics = workflowDiagnostics();
     return { deadline, budget, ownership, diagnostics, geometry: workflowGeometry(request, materials, ownership, budget, diagnostics) };
@@ -209,7 +221,7 @@ export async function compileWorkflowCandidate<Id extends string>(request: Compi
   try {
     const candidate = await compilePhase(request, "finalize", compileDraft);
     options.onDiagnostics?.(diagnostics.summary(budget.visits, budget.writes));
-    return candidate;
+    return reads ? { ...candidate, paletteReads: [...reads] } : candidate;
   } finally {
     geometry.protectedGeometry.dispose();
   }
@@ -217,7 +229,7 @@ export async function compileWorkflowCandidate<Id extends string>(request: Compi
   async function compileDraft() {
     let guideDependency;
     try {
-      await compilePhase(request, "program", () => scopedGuest(request, geometry, deadline, options.wasmLocation));
+      await compilePhase(request, "program", () => scopedGuest(request, geometry, deadline, options, reads));
       guideDependency = await geometry.guideReads.dependency();
     } finally {
       geometry.guideReads.dispose();

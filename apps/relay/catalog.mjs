@@ -13,6 +13,10 @@ export const imageResult = result => result.kind === "image" || result.kind === 
 export const providerResultImageBytes = result => (result.imageLimit ? workflow.limits[result.imageLimit] : result.modelImageBytes) ?? 0;
 export const safeArgumentShape = args => !shapeError(args);
 
+export function isRenderInvocation(name, input) {
+  return name === "scene_render" || name === "domain_call" && input?.domain === "site" && input.action === "render";
+}
+
 export function toolLeaf(id) {
   return typeof id === "string" && Object.hasOwn(runtime.leaves, id) ? runtime.leaves[id] : undefined;
 }

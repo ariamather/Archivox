@@ -5,13 +5,13 @@ import { context } from "./scope.ts";
 import { publicationPin } from "../../confirmedReadPin.ts";
 import type { ReadPin } from "../../confirmedReadPin.ts";
 export type { ReadPin } from "../../confirmedReadPin.ts";
-const eligible = new Set(["scene_state", "scene_positions", "scene_box", "scene_inspect", "scene_custom",
-  "scene_direction", "scene_viewport", "workflow.get"]);
+const renderKeys = new Set(["scene_custom", "scene_direction", "scene_viewport"]);
+const eligible = new Set(["scene_state", "scene_positions", "scene_box", "scene_inspect", ...renderKeys, "workflow.get"]);
 
-function pinRead(call: ToolCall, beforeDelivery: ReadPin["beforeDelivery"], requireWriter = false): ReadPin {
+function pinRead(call: ToolCall, beforeDelivery: ReadPin["beforeDelivery"], verifyWriter?: () => void): ReadPin {
   const checks: (() => Promise<void>)[] = [];
   const pin = publicationPin(() => {
-    if (requireWriter) context(call);
+    verifyWriter?.();
     return call.verify().tools.acquireConfirmedRead(call.session);
   }, check => checks.push(check));
   beforeDelivery(async () => {
@@ -23,14 +23,18 @@ function pinRead(call: ToolCall, beforeDelivery: ReadPin["beforeDelivery"], requ
 
 export async function routeSource({ call, leaf }: ResolvedCall, beforeDelivery: ReadPin["beforeDelivery"]) {
   const workspace = call.verify();
-  if (leaf.effect !== "read" || !eligible.has(leaf.handlerKey)) return { workspace, scope: context(call) };
-  if (["scene_custom", "scene_direction", "scene_viewport"].includes(leaf.handlerKey)) await readyRender(call);
-  const pin = pinRead(call, beforeDelivery);
+  const effectRead = leaf.handlerKey === "edit_receipt" || leaf.effect === "external" && renderKeys.has(leaf.handlerKey);
+  // A render save may hold its writer while other captures prepare pixels or read receipts from the confirmed scene.
+  const verifyWriter = effectRead ? () => call.verify().tools.admitRenderEffectRead(call.session) : undefined;
+  verifyWriter?.();
+  if (renderKeys.has(leaf.handlerKey)) await readyRender(call);
+  else if (!effectRead && (leaf.effect !== "read" || !eligible.has(leaf.handlerKey))) return { workspace, scope: context(call) };
+  const pin = pinRead(call, beforeDelivery, verifyWriter);
   return { workspace: { ...workspace, model: pin.model }, scope: { ...pin.scope, windowSessionId: call.owner }, pin };
 }
 
 export function capturePin(route: Parameters<Handler>[0]) {
-  return route.pin ?? pinRead(route.call, route.beforeDelivery, true);
+  return route.pin ?? pinRead(route.call, route.beforeDelivery, () => { context(route.call); });
 }
 
 export async function readyRender(call: ToolCall) {

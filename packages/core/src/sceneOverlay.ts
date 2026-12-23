@@ -1,12 +1,17 @@
-import type { SceneBlock, SceneHistory, SceneHistorySnapshot } from "./index.ts";
-import { clonePart, readPartChange, samePart, type PartChange, type Position, type ScenePart } from "./parts.ts";
+import type { PreparedHistoryMove, SceneBlock, SceneHistory, SceneHistorySnapshot } from "./index.ts";
+import type { ColdHistoryHead } from "./historyCold.ts";
+import { clonePart, type PartChange, type Position, type ScenePart } from "./parts.ts";
+import { sameSceneHead, type SceneQueryRevision } from "./renderProtocol.ts";
+import type { PageReplacement, ScenePageRoot } from "./scenePageRoot.ts";
+import type { SerializedSceneBlock } from "./sceneValues.ts";
 import type { WorkflowSceneState } from "./workflow.ts";
-import { checkGuideParents } from "./workflowPlanning.ts";
-import { sameWorkflowValue, validateWorkflowSceneState } from "./workflowScene.ts";
+import { exportHistoryEdit, exportWorkflowState, movePatch, prepareStep, readHistoryEntryMeta, titleAtVersion, titleMetadata,
+  type DeepReadonly, type HistoryMetadata, type HistoryStep } from "./historySteps.ts";
+import { assertHistoryVersion, captureHistoryRoot, followHistory, historyPath, prepareRootMove, type HistoryPoint } from "./historyReplay.ts";
 
-export interface SerializedSceneBlock extends Omit<SceneBlock, "entity"> {
-  entity?: number[];
-}
+export { readHistoryEntryMeta, titleMetadata } from "./historySteps.ts";
+export { AIR, coordinateKey, copyBlock, encodeBlock, isInteger, isRecord, positionOf, readBlock, sameEntity, sortedBlocks,
+  type SerializedSceneBlock } from "./sceneValues.ts";
 
 export interface HistoryEntryMeta {
   id?: string;
@@ -39,7 +44,6 @@ export interface ScenePatchInput {
   workflow?: WorkflowSceneState;
 }
 
-type DeepReadonly<T> = T extends object ? { readonly [K in keyof T]: DeepReadonly<T[K]> } : T;
 type Delta<T> = { before: T; after: T };
 
 /** A transition against a particular draft head. Missing block values represent air. */
@@ -58,263 +62,118 @@ export function exportPatchEdit(patch: ScenePatch): SceneEditSnapshot | undefine
   return patch.kind === "append" ? structuredClone(patch.edit) as SceneEditSnapshot : undefined;
 }
 
-export const AIR = "minecraft:air";
-const blockStatePattern = /^[a-z0-9_.-]+:[a-z0-9_./-]+(?:\[[^=[\],\s]+=[^=[\],\s]+(?:,[^=[\],\s]+=[^=[\],\s]+)*\])?$/u;
-
-export function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-export function isInteger(value: unknown): value is number {
-  return typeof value === "number" && Number.isSafeInteger(value);
-}
-
-export function readHistoryEntryMeta(input: unknown): HistoryEntryMeta {
-  if (!isRecord(input)) throw new TypeError("Invalid history entry metadata");
-  const result: HistoryEntryMeta = {};
-  for (const key of ["id", "label", "marker"] as const) {
-    const value = input[key];
-    if (value === undefined) continue;
-    if (typeof value !== "string" || !value.trim() || value.length > (key === "label" ? 1024 : 256)) throw new TypeError("Invalid history " + key);
-    result[key] = value;
-  }
-  if (input.author !== undefined) {
-    if (input.author !== "agent" && input.author !== "user") throw new TypeError("Invalid history author");
-    result.author = input.author;
-  }
-  if (input.time !== undefined) {
-    if (!isInteger(input.time) || input.time < 0) throw new TypeError("Invalid history time");
-    result.time = input.time;
-  }
-  if (input.title !== undefined) {
-    if (!isRecord(input.title)) throw new TypeError("Invalid history title");
-    const { before, after } = input.title;
-    if (typeof before !== "string" || typeof after !== "string" || !before.trim() || !after.trim() ||
-        Math.max(before.length, after.length) > 1024 || before === after) throw new TypeError("Invalid history title change");
-    result.title = { before, after };
-  }
-  return result;
-}
-
-export function titleMetadata(before: string, after: string, metadata?: Omit<HistoryEntryMeta, "title">): HistoryEntryMeta {
-  return { ...metadata, title: { before, after } };
-}
-
-export function readBlock(value: unknown): SceneBlock {
-  if (!isRecord(value)) throw new TypeError("Expected a scene block");
-  const { x, y, z, state, entity } = value;
-  if (!isInteger(x) || !isInteger(y) || !isInteger(z)) throw new RangeError("Scene coordinates must be safe integers");
-  if (typeof state !== "string" || blockStatePattern.exec(state)?.[0] !== state) throw new TypeError("Expected a namespaced block state");
-  if (entity !== undefined && !(entity instanceof Uint8Array)) throw new TypeError("Block entity must be Uint8Array NBT bytes");
-
-  // Normalize negative zero to the same coordinate that JSON stores.
-  const block: SceneBlock = { x: x + 0, y: y + 0, z: z + 0, state };
-  if (entity !== undefined && state !== AIR) block.entity = new Uint8Array(entity);
-  return block;
-}
-
-export function copyBlock({ entity, ...block }: SceneBlock): SceneBlock {
-  return entity === undefined ? block : { ...block, entity: new Uint8Array(entity) };
-}
-
-export function coordinateKey({ x, y, z }: Position): string {
-  return `${x},${y},${z}`;
-}
-
-export function sameEntity(oldEntity?: Uint8Array, newEntity?: Uint8Array): boolean {
-  if (oldEntity === newEntity) return true;
-  return oldEntity !== undefined && newEntity !== undefined && oldEntity.length === newEntity.length &&
-    oldEntity.every((byte, index) => byte === newEntity[index]);
-}
-
-function sameBlock(before?: SceneBlock, after?: SceneBlock): boolean {
-  return before === after || (before?.state === after?.state && sameEntity(before?.entity, after?.entity));
-}
-
-export function sortedBlocks(blocks: Iterable<SceneBlock>): SceneBlock[] {
-  return Array.from(blocks, copyBlock).sort((a, b) => a.x - b.x || a.y - b.y || a.z - b.z);
-}
-
-export function encodeBlock({ entity, ...block }: SceneBlock): SerializedSceneBlock {
-  return entity === undefined ? block : { ...block, entity: Array.from(entity) };
-}
-
-type GuideParent = string | undefined;
-export type HistoryEffects = {
-  blocks: Map<string, Delta<SceneBlock | undefined>>;
-  parts: Map<string, Delta<ScenePart | undefined>>;
-  workflow?: Delta<WorkflowSceneState>;
-  /** Null removes a registry entry. Undefined is the parent of a root guide. */
-  guideParents: Map<string, GuideParent | null>;
-};
-export type HistoryEdit = HistoryEffects & { meta?: HistoryEntryMeta; added: number; removed: number };
-
-export interface HistoryView {
-  block(key: string): SceneBlock | undefined;
-  part(id: string): ScenePart | undefined;
-  workflow(): WorkflowSceneState;
-  guideParent(id: string): GuideParent | null;
-}
-
-/** Internal access to the owned scene. Public readers always return independent data. */
+/** Internal compatibility readers used by the legacy capacity projection. */
 export const sceneHistoryAccess = Symbol("sceneHistoryAccess");
 
-export function prepareEdit(view: HistoryView, head: SceneHead, changes: readonly SceneBlock[],
-  partChanges: readonly PartChange[], metadata?: HistoryEntryMeta, state?: WorkflowSceneState): HistoryEdit | undefined {
-  let workflow: HistoryEffects["workflow"];
-  const guideParents = new Map<string, GuideParent | null>();
-  if (state && !sameWorkflowValue(view.workflow(), state)) {
-    const prior = new Map<string, GuideParent>();
-    for (const { guideId, parentId } of state.guides) {
-      const parent = view.guideParent(guideId);
-      if (parent === null) guideParents.set(guideId, parentId);
-      else prior.set(guideId, parent);
-    }
-    checkGuideParents(prior, state.guides);
-    workflow = { before: view.workflow(), after: state };
-  }
-
-  let meta = metadata && readHistoryEntryMeta(metadata);
-  const pending = new Map<string, SceneBlock | undefined>();
-  for (const value of changes) {
-    const block = readBlock(value);
-    pending.set(coordinateKey(block), block.state === AIR ? undefined : block);
-  }
-  const blocks: HistoryEffects["blocks"] = new Map();
-  let added = 0;
-  let removed = 0;
-  for (const [key, after] of pending) {
-    const before = view.block(key);
-    if (sameBlock(before, after)) continue;
-    blocks.set(key, { before, after });
-    if (!before) added++;
-    if (!after) removed++;
-  }
-
-  const pendingParts = new Map<string, ScenePart | undefined>();
-  for (const value of partChanges) {
-    const change = readPartChange(value);
-    pendingParts.set(change.id, "removed" in change ? undefined : change);
-  }
-  const parts: HistoryEffects["parts"] = new Map();
-  for (const [id, after] of pendingParts) {
-    const before = view.part(id);
-    if (!samePart(before, after)) parts.set(id, { before, after });
-  }
-  if (!blocks.size && !parts.size && !workflow && !meta?.marker && !meta?.title) return;
-
-  // A branched edit must never reuse the change ID of the discarded redo entry.
-  if (!meta?.id && head.revision !== head.cursor) meta = { ...meta, id: "change-" + (head.revision + 1) };
-  return { blocks, parts, workflow, guideParents, meta, added, removed };
+export interface HistoryEdit {
+  readonly blocks: { values(): Iterable<{ before: SceneBlock | undefined; after: SceneBlock | undefined }> };
+  readonly parts: ReadonlyMap<string, { before: ScenePart | undefined; after: ScenePart | undefined }>;
+  readonly meta?: HistoryEntryMeta;
+  readonly workflow?: { before: WorkflowSceneState; after: WorkflowSceneState };
+  snapshot(): SceneEditSnapshot;
 }
 
-function composeChanges<T>(target: Map<string, Delta<T>>, source: Map<string, Delta<T>>, forward: boolean) {
-  for (const [key, delta] of source) {
-    const first = target.get(key);
-    const before = first ? first.before : forward ? delta.before : delta.after;
-    target.set(key, { before, after: forward ? delta.after : delta.before });
-  }
-}
+export function exportEdit(edit: HistoryEdit): SceneEditSnapshot { return edit.snapshot(); }
 
-export function prepareMove(from: number, to: number, editAt: (version: number) => HistoryEdit): HistoryEffects {
-  const effects: HistoryEffects = { blocks: new Map(), parts: new Map(), guideParents: new Map() };
-  const forward = from < to;
-  const step = forward ? 1 : -1;
-  for (let cursor = from; cursor !== to; cursor += step) {
-    const edit = editAt(forward ? cursor + 1 : cursor);
-    composeChanges(effects.blocks, edit.blocks, forward);
-    composeChanges(effects.parts, edit.parts, forward);
-    if (edit.workflow) {
-      const { before, after } = edit.workflow;
-      effects.workflow = { before: effects.workflow?.before ?? (forward ? before : after), after: forward ? after : before };
-    }
-    for (const [id, parent] of edit.guideParents) effects.guideParents.set(id, forward ? parent : null);
-  }
-  for (const [key, { before, after }] of effects.blocks) if (sameBlock(before, after)) effects.blocks.delete(key);
-  for (const [id, { before, after }] of effects.parts) if (samePart(before, after)) effects.parts.delete(id);
-  if (effects.workflow && sameWorkflowValue(effects.workflow.before, effects.workflow.after)) delete effects.workflow;
-  return effects;
-}
+const legacyEdits = new WeakMap<HistoryStep, HistoryEdit>();
 
-export function positionOf({ x, y, z }: Position): Position {
-  return { x, y, z };
-}
-
-export function exportEdit(edit: HistoryEdit): SceneEditSnapshot {
-  return {
-    blocks: Array.from(edit.blocks.values(), ({ before, after }) => after ? encodeBlock(after) : { ...positionOf(before!), state: AIR }),
-    ...(edit.parts.size ? { partChanges: Array.from(edit.parts, ([id, { after }]): PartChange => after ? clonePart(after) : { id, removed: true }) } : {}),
-    ...(edit.meta ? { meta: readHistoryEntryMeta(edit.meta) } : {}),
-    ...(edit.workflow ? { workflow: structuredClone(edit.workflow.after) } : {}),
-  };
-}
-
-export function titleAtVersion(title: string, from: number, to: number, editAt: (version: number) => HistoryEdit): string {
-  if (to < from) {
-    for (let version = from; version > to; version--) title = editAt(version).meta?.title?.before ?? title;
-  } else {
-    for (let version = from + 1; version <= to; version++) title = editAt(version).meta?.title?.after ?? title;
-  }
-  return title;
-}
-
-function freeze<T extends object>(value: T): DeepReadonly<T> {
-  if (!Object.isFrozen(value)) {
-    for (const child of Object.values(value)) if (child !== null && typeof child === "object") freeze(child);
-    Object.freeze(value);
-  }
-  return value as DeepReadonly<T>;
-}
-
-function makePatch(from: SceneHead, to: SceneHead, effects: HistoryEffects, edit?: HistoryEdit): ScenePatch {
-  const changes = {
-    from,
-    to,
-    cells: Array.from(effects.blocks.values(), ({ before, after }) => ({ position: positionOf((after ?? before)!),
-      before: before && encodeBlock(before), after: after && encodeBlock(after) })),
-    parts: Array.from(effects.parts, ([id, { before, after }]) => ({ id, before: before && clonePart(before), after: after && clonePart(after) })),
-    ...(effects.workflow && { workflow: structuredClone(effects.workflow) }),
-  };
-  return edit ? freeze({ ...changes, kind: "append" as const, at: from.cursor, edit: exportEdit(edit) })
-    : freeze({ ...changes, kind: "move" as const });
+export function legacyHistoryEdit(step: HistoryStep): HistoryEdit {
+  const known = legacyEdits.get(step);
+  if (known) return known;
+  const edit = Object.freeze({
+    blocks: Object.freeze({ values: () => step.blocks() }),
+    snapshot: () => exportHistoryEdit(step),
+    get parts() { return new Map(step.metadata.parts.map(({ id, before, after }) => [id, { before, after }])); },
+    get meta() { return step.metadata.entry; },
+    get workflow() {
+      const delta = step.metadata.workflow;
+      return delta && { before: exportWorkflowState(delta.before), after: exportWorkflowState(delta.after) };
+    },
+  });
+  legacyEdits.set(step, edit);
+  return edit;
 }
 
 export class SceneOverlayConflictError extends Error {
   constructor() { super("Confirmed scene history changed while drafts were pending"); }
 }
 
-type PendingStep = { patch: ScenePatch; effects: HistoryEffects; edit?: HistoryEdit };
+type PendingStep = {
+  patch: ScenePatch;
+  point: HistoryPoint;
+  pages: readonly PageReplacement[];
+  append?: PendingSceneAppend;
+  move?: PreparedHistoryMove;
+  moveBefore?: HistoryPoint;
+};
 
-/** A sparse, FIFO draft over a single confirmed history. */
+export interface PendingSceneAppend {
+  readonly patch: Extract<ScenePatch, { kind: "append" }>;
+  readonly step: HistoryStep;
+  readonly afterRoot: ScenePageRoot;
+  readonly before: HistoryPoint;
+}
+
+export type PendingSceneChange =
+  | Readonly<{ kind: "append"; draft: PendingSceneAppend; after: HistoryPoint }>
+  | Readonly<{ kind: "move"; patch: Extract<ScenePatch, { kind: "move" }>; prepared?: PreparedHistoryMove;
+    before: HistoryPoint; after: HistoryPoint }>;
+
+/** A FIFO draft over the confirmed history. Pending transitions share immutable pages. */
 export class SceneOverlay {
   readonly #history: SceneHistory;
   readonly #source: ReturnType<SceneHistory[typeof sceneHistoryAccess]>;
   readonly #pending = new Map<number, PendingStep>();
-  readonly #edits = new Map<number, HistoryEdit>();
-  readonly #blocks = new Map<string, SceneBlock | undefined>();
-  readonly #parts = new Map<string, ScenePart | undefined>();
-  readonly #guideParents = new Map<string, GuideParent | null>();
-  readonly #view: HistoryView = {
-    block: key => this.#blocks.has(key) ? this.#blocks.get(key) : this.#source.block(key),
-    part: id => this.#parts.has(id) ? this.#parts.get(id) : this.#source.part(id),
-    workflow: () => this.#workflow ?? this.#source.workflow(),
-    guideParent: id => this.#guideParents.has(id) ? this.#guideParents.get(id) : this.#source.guideParent(id),
-  };
-  #workflow?: WorkflowSceneState;
+  readonly #edits = new Map<number, HistoryStep>();
+  #point: HistoryPoint;
   #head: SceneHead;
   #confirmedRevision: number;
-  #blockCount: number;
+  #checking?: { pending?: PendingStep };
 
   constructor(history: SceneHistory) {
     this.#history = history;
     this.#source = history[sceneHistoryAccess]();
+    this.#point = this.#source.point();
     this.#head = history.head;
     this.#confirmedRevision = this.#head.revision;
-    this.#blockCount = history.blockCount;
   }
 
   get pendingCount(): number { return this.#pending.size; }
   get nextPending(): ScenePatch | undefined { return this.#pending.get(this.#confirmedRevision + 1)?.patch; }
+  belongsTo(history: SceneHistory): boolean { return this.#history === history; }
+
+  /** Reads the exact queue head when preparing its durable append. */
+  capturePendingAppend(patch: ScenePatch): PendingSceneAppend {
+    this.#checkCurrent();
+    const append = this.#pending.get(this.#confirmedRevision + 1)?.append;
+    if (!append || append.patch !== patch) throw new RangeError("Append patch is not the next pending scene draft");
+    return append;
+  }
+
+  /** Check one exact staged change before it becomes visible on the overlay. */
+  stageChecked(stage: () => ScenePatch | undefined, check: (change: PendingSceneChange) => void): ScenePatch | undefined {
+    this.#checkCurrent();
+    if (this.#checking) throw new RangeError("A scene draft is already being checked");
+    const checking: { pending?: PendingStep } = {};
+    this.#checking = checking;
+    try {
+      const patch = stage(), pending = checking.pending;
+      if (!patch && !pending) return;
+      if (!pending || pending.patch !== patch) throw new RangeError("Expected one staged scene draft");
+      const { append, move, moveBefore } = pending;
+      const point = Object.freeze(pending.point);
+      if (append) check(Object.freeze({ kind: "append", draft: append, after: point }));
+      else if (patch.kind === "move" && moveBefore) {
+        check(Object.freeze({ kind: "move", patch, prepared: move, before: moveBefore, after: point }));
+      } else throw new RangeError("Scene draft is missing its original point");
+      this.#checkCurrent();
+      if (!sameSceneHead(this.#head, patch.from)) throw new SceneOverlayConflictError();
+      this.#checking = undefined;
+      return this.#stage(pending);
+    } finally {
+      this.#checking = undefined;
+    }
+  }
   get head(): SceneHead { this.#checkCurrent(); return this.#head; }
   get version(): number { return this.head.cursor; }
   get latestVersion(): number { return this.head.latestVersion; }
@@ -322,63 +181,98 @@ export class SceneOverlay {
   get blockRevision(): number { return this.head.blockRevision; }
   get canUndo(): boolean { return this.version > 0; }
   get canRedo(): boolean { return this.version < this.latestVersion; }
-  get blockCount(): number { this.#checkCurrent(); return this.#blockCount; }
+  get blockCount(): number { this.#checkCurrent(); return this.#point.root.blockCount; }
+
+  capture(token: SceneQueryRevision): ScenePageRoot {
+    this.#checkCurrent();
+    return captureHistoryRoot(this.#point.root, token);
+  }
 
   blockAt(position: Position): SceneBlock | undefined {
     this.#checkCurrent();
-    const block = this.#view.block(coordinateKey(position));
-    return block && copyBlock(block);
+    return this.#point.root.getBlock(position);
   }
 
-  /** Visits independent copies without sorting the scene. */
   forEachBlock(visit: (block: SceneBlock) => void): void {
-    for (const block of this.#visibleBlocks()) visit(copyBlock(block));
+    this.#checkCurrent();
+    this.#point.root.forEachBlock(visit);
   }
 
-  blocks(): SceneBlock[] { return sortedBlocks(this.#visibleBlocks()); }
+  blocks(): SceneBlock[] {
+    const blocks: SceneBlock[] = [];
+    this.forEachBlock(block => blocks.push(block));
+    return blocks.sort((a, b) => a.x - b.x || a.y - b.y || a.z - b.z);
+  }
 
   partAt(id: string): ScenePart | undefined {
     this.#checkCurrent();
-    const part = this.#view.part(id);
+    const part = this.#point.metadata.parts.get(id);
     return part && clonePart(part);
   }
 
   parts(): ScenePart[] {
     this.#checkCurrent();
-    const parts = new Map(this.#source.parts());
-    for (const [id, part] of this.#parts) {
-      if (part) parts.set(id, part);
-      else parts.delete(id);
-    }
-    return Array.from(parts.values(), clonePart).sort((a, b) => a.id.localeCompare(b.id));
+    return historyParts(this.#point.metadata);
   }
 
   workflowState(): WorkflowSceneState {
     this.#checkCurrent();
-    return structuredClone(this.#view.workflow());
+    return exportWorkflowState(this.#point.metadata.workflow);
   }
 
   entryMeta(version: number): HistoryEntryMeta | undefined {
-    this.#checkVersion(version);
-    const meta = version ? this.#editAt(version).meta : undefined;
+    assertHistoryVersion(version, this.latestVersion);
+    if (this.#history.isColdBacked && version === this.#head.cursor) {
+      const entry = this.#point.metadata.entry;
+      return entry && readHistoryEntryMeta(entry);
+    }
+    const meta = version ? this.#stepAt(version).metadata.entry : undefined;
     return meta && readHistoryEntryMeta(meta);
   }
 
   titleAtVersion(title: string, target: number): string {
-    this.#checkVersion(target);
-    return titleAtVersion(title, this.#head.cursor, target, this.#editAt);
+    assertHistoryVersion(target, this.latestVersion);
+    return titleAtVersion(title, this.#head.cursor, target, this.#stepAt);
   }
 
-  /** Materializes a portable v1 snapshot when explicitly requested, e.g. to save a copy of a draft. */
-  exportSnapshot(): SceneHistorySnapshot { return this.#source.exportSnapshot(this.head, this.#editAt); }
+  exportSnapshot(): SceneHistorySnapshot {
+    return this.#source.exportSnapshot(this.head, this.#stepAt);
+  }
 
-  stageEdit({ blocks = [], partChanges = [], meta, workflow }: ScenePatchInput): ScenePatch | undefined {
+  stageEdit(input: ScenePatchInput): ScenePatch | undefined {
     this.#checkCurrent();
-    const state = workflow === undefined ? undefined : validateWorkflowSceneState(workflow);
-    const edit = prepareEdit(this.#view, this.#head, blocks, partChanges, meta, state);
-    if (!edit) return;
-    const version = this.#head.cursor + 1;
-    return this.#stage(edit, version, version, edit);
+    const prepared = prepareStep(this.#point.root, this.#head, input, this.#source.stepContext(this.#point));
+    if (!prepared) return;
+    const { patch, step, to, afterRoot, state } = prepared;
+    const append = Object.freeze({ patch, step, afterRoot, before: this.#point });
+    const point = Object.freeze({ id: step.id, version: to.cursor, root: afterRoot, metadata: state });
+    return this.#stageAppend({ patch, point, append, pages: [] }, append);
+  }
+
+  /** Restages the trial overlay's exact append against the same history, draft head and root. */
+  stagePreparedEdit(patch: ScenePatch, trial: SceneOverlay): ScenePatch {
+    this.#checkCurrent();
+    trial.#checkCurrent();
+    const pending = trial.#pending.get(patch.to.revision), append = pending?.append;
+    if (trial.#history !== this.#history || !pending || append?.patch !== patch || append.before.root !== this.#point.root ||
+        append.before.id !== this.#point.id || !sameSceneHead(patch.from, this.#head)) throw new SceneOverlayConflictError();
+    return this.#stageAppend(pending, append);
+  }
+
+  /** Adopt the detached move draft only while its source point and replay are still current. */
+  stagePreparedMove(patch: ScenePatch, trial: SceneOverlay): ScenePatch {
+    this.#checkCurrent();
+    trial.#checkCurrent();
+    const pending = trial.#pending.get(patch.to.revision);
+    if (patch.kind !== "move" || trial.#history !== this.#history || pending?.patch !== patch ||
+        pending.moveBefore !== this.#point || !sameSceneHead(patch.from, this.#head) ||
+        pending.move && !this.#source.acceptsMove(pending.move, patch.to.cursor)) throw new SceneOverlayConflictError();
+    return this.#stage(pending);
+  }
+
+  #stageAppend(pending: PendingStep, { step, patch }: PendingSceneAppend): ScenePatch {
+    this.#source.checkDraftAppend(step, this.#stepAt);
+    return this.#stage(pending);
   }
 
   stageRetitle(before: string, after: string, meta?: Omit<HistoryEntryMeta, "title">): ScenePatch | undefined {
@@ -386,68 +280,46 @@ export class SceneOverlay {
     return this.stageEdit({ meta: titleMetadata(before, after, meta) });
   }
 
-  stageMove(version: number): ScenePatch | undefined {
-    this.#checkVersion(version);
+  /** A cold result can only stage against the head captured before the asynchronous request. */
+  stageMove(version: number, prepared?: PreparedHistoryMove): ScenePatch | undefined {
+    assertHistoryVersion(version, this.latestVersion);
+    if (prepared && (this.pendingCount || !this.#source.acceptsMove(prepared, version))) throw new SceneOverlayConflictError();
     if (version === this.#head.cursor) return;
-    const effects = prepareMove(this.#head.cursor, version, this.#editAt);
-    return this.#stage(effects, version, this.#head.latestVersion);
+    if (this.#history.isColdBacked) {
+      if (!prepared) throw new RangeError("Cold history moves require an authenticated replay");
+      return this.#stage({ ...this.#source.coldMove(this.#point, this.#head, prepared), move: prepared, moveBefore: this.#point });
+    }
+    const path = Array.from(historyPath(this.#head.cursor, version, this.#stepAt));
+    const target = prepared ? prepared.point : this.pendingCount ? followHistory(this.#point, version, this.#stepAt) : this.#source.resolve(version);
+    const moved = prepareRootMove(this.#point, this.#head, target, path);
+    return this.#stage({ patch: movePatch(this.#head, moved.head, path, this.#point.metadata, moved.point.metadata),
+      point: moved.point, pages: moved.pages, move: prepared, moveBefore: this.#point });
   }
 
   /** Confirms the oldest draft after its matching durable write or receipt. */
-  confirm(patch: ScenePatch): void {
+  confirm(patch: ScenePatch, binding?: ColdHistoryHead): void {
     this.#checkCurrent();
     const key = this.#confirmedRevision + 1;
-    const step = this.#pending.get(key);
-    if (!step || step.patch !== patch) throw new RangeError("Scene drafts must be confirmed in queue order");
-    if (this.#pending.size > 1) this.#rebasePreview(step.effects);
-    this.#source.commit(patch.to.cursor, step.effects, step.edit);
+    const pending = this.#pending.get(key);
+    if (!pending || pending.patch !== patch) throw new RangeError("Scene drafts must be confirmed in queue order");
+    const step = pending.append?.step;
+    this.#source.commit(pending.point, patch.to, pending.pages, step, pending.move, binding);
     this.#confirmedRevision = patch.to.revision;
     this.#pending.delete(key);
-    if (!this.#pending.size) {
-      this.discard();
-      return;
-    }
-
-    if (step.edit && this.#edits.get(patch.to.cursor) === step.edit) this.#edits.delete(patch.to.cursor);
+    if (step && this.#edits.get(patch.to.cursor) === step) this.#edits.delete(patch.to.cursor);
+    if (!this.#pending.size) this.discard();
   }
 
-  #rebasePreview(effects: HistoryEffects): void {
-    // Read the preview before advancing its fallback so later drafts retain their visible values.
-    for (const [key, { after }] of effects.blocks) {
-      const preview = this.#view.block(key);
-      if (sameBlock(preview, after)) this.#blocks.delete(key);
-      else this.#blocks.set(key, preview);
-    }
-    for (const [id, { after }] of effects.parts) {
-      const preview = this.#view.part(id);
-      if (samePart(preview, after)) this.#parts.delete(id);
-      else this.#parts.set(id, preview);
-    }
-    for (const [id, after] of effects.guideParents) {
-      const preview = this.#view.guideParent(id);
-      if (preview === after) this.#guideParents.delete(id);
-      else this.#guideParents.set(id, preview);
-    }
-    if (effects.workflow) {
-      const preview = this.#view.workflow();
-      this.#workflow = sameWorkflowValue(preview, effects.workflow.after) ? undefined : preview;
-    }
-  }
-
-  /** Drops every unconfirmed draft and reattaches the preview to the current confirmed head. */
+  /** Drops all unconfirmed drafts and reattaches the preview to the confirmed head. */
   discard(): void {
     this.#pending.clear();
     this.#edits.clear();
-    this.#blocks.clear();
-    this.#parts.clear();
-    this.#guideParents.clear();
-    this.#workflow = undefined;
+    this.#point = this.#source.point();
     this.#head = this.#history.head;
     this.#confirmedRevision = this.#head.revision;
-    this.#blockCount = this.#history.blockCount;
   }
 
-  #editAt = (version: number): HistoryEdit => this.#edits.get(version) ?? this.#source.editAt(version);
+  #stepAt = (version: number): HistoryStep => this.#edits.get(version) ?? this.#source.stepAt(version);
 
   #checkCurrent(): void {
     if (this.#confirmedRevision === this.#history.revision) return;
@@ -455,36 +327,26 @@ export class SceneOverlay {
     this.discard();
   }
 
-  #checkVersion(version: number): void {
-    if (!isInteger(version) || version < 0 || version > this.latestVersion) throw new RangeError("Version is outside the retained scene history");
-  }
-
-  *#visibleBlocks(): Iterable<SceneBlock> {
-    this.#checkCurrent();
-    for (const [key, block] of this.#source.blocks()) if (!this.#blocks.has(key)) yield block;
-    for (const block of this.#blocks.values()) if (block) yield block;
-  }
-
-  #stage(effects: HistoryEffects, cursor: number, latestVersion: number, edit?: HistoryEdit): ScenePatch {
-    const from = this.#head;
-    if (from.revision === Number.MAX_SAFE_INTEGER) throw new RangeError("Scene revision limit reached");
-    const to = { cursor, latestVersion, revision: from.revision + 1, blockRevision: from.blockRevision + Number(effects.blocks.size > 0) };
-    const patch = makePatch(from, to, effects, edit);
-    if (edit) {
-      if (from.cursor < from.latestVersion) {
-        for (const version of this.#edits.keys()) if (version > from.cursor) this.#edits.delete(version);
+  #stage(pending: PendingStep): ScenePatch {
+    const { patch, point } = pending;
+    if (this.#checking) {
+      if (this.#checking.pending) throw new RangeError("Expected one staged scene draft");
+      this.#checking.pending = pending;
+      return patch;
+    }
+    if (pending.append) {
+      if (this.#head.cursor < this.#head.latestVersion) {
+        for (const version of this.#edits.keys()) if (version > this.#head.cursor) this.#edits.delete(version);
       }
-      this.#edits.set(cursor, edit);
+      this.#edits.set(patch.to.cursor, pending.append.step);
     }
-    for (const [key, { before, after }] of effects.blocks) {
-      this.#blocks.set(key, after);
-      this.#blockCount += Number(Boolean(after)) - Number(Boolean(before));
-    }
-    for (const [id, { after }] of effects.parts) this.#parts.set(id, after);
-    for (const [id, parent] of effects.guideParents) this.#guideParents.set(id, parent);
-    if (effects.workflow) this.#workflow = effects.workflow.after;
-    this.#pending.set(to.revision, { patch, effects, edit });
+    this.#pending.set(patch.to.revision, pending);
     this.#head = patch.to;
+    this.#point = Object.freeze(point);
     return patch;
   }
+}
+
+export function historyParts(metadata: HistoryMetadata) {
+  return Array.from(metadata.parts.values(), clonePart).sort((a, b) => a.id.localeCompare(b.id));
 }

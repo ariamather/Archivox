@@ -172,7 +172,7 @@ export function importedInteriorJobs(interior: InteriorLayoutSpec, palette: Role
   if (!material) return [];
   const rooms = interior.guides.filter(guide => guide.kind === "room");
   return rooms.map(({ guideId, boxes: [{ min, max }] }) => ({
-    partId: guideId, guideId, cells: [{ position: {
+    partId: guideId, guideId, roles: new Set([material.roleId]), cells: [{ position: {
       x: Math.min(min.x + 1, max.x), y: Math.min(min.y + 1, max.y), z: Math.min(min.z + 1, max.z),
     }, state: material.state }],
   }));

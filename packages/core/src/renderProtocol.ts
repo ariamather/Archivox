@@ -85,13 +85,18 @@ export interface ScenePageSnapshot extends ScenePageCoords {
   readonly entities?: readonly ScenePageEntity[];
 }
 
-/** In-process borrowed view. Indexed reads are valid for indices 0..4095. */
+/** In-process read view, pinned by a root or borrowed from an index. Local indices are 0..4095. */
 export interface ReadonlyScenePage extends ScenePageCoords {
   readonly nonEmptyCount: number;
   readonly paletteSize: number;
   /** ID 0 is air. Other IDs are local to this page and revision. */
   stateIdAt(index: number): number;
   stateForId(id: number): string | undefined;
+  /** Owned state IDs in local-index order for the page, or for one face (-1 low, +1 high). */
+  copyStateIds?(axis?: ScenePageAxis, direction?: ScenePageDirection): Uint8Array | Uint16Array;
+  readonly hasEntities?: boolean;
+  /** Length of the opaque entity at this index without copying its bytes. */
+  entityByteLengthAt?(index: number): number;
   /** Returns an independent copy of a block and its entity bytes. Air returns undefined. */
   blockAt(index: number): SceneBlock | undefined;
   exportSnapshot(): ScenePageSnapshot;
@@ -132,9 +137,8 @@ export interface ScenePatchEffects {
   readonly blockCountDelta: number;
 }
 
-function sameSceneHead(a: ScenePatch["to"], b: ScenePatch["from"]): boolean {
-  return a.revision === b.revision && a.blockRevision === b.blockRevision && a.cursor === b.cursor
-    && a.latestVersion === b.latestVersion;
+export function sameSceneHead(a: ScenePatch["to"], b: ScenePatch["from"]): boolean {
+  return a.revision === b.revision && a.blockRevision === b.blockRevision && a.cursor === b.cursor && a.latestVersion === b.latestVersion;
 }
 
 function sameCellBlock(before: SceneCellChange["before"], after: SceneCellChange["after"]): boolean {
@@ -469,51 +473,53 @@ export type MeshJob = MeshJobFields & (
   | { readonly kind: "section-cap"; readonly clipBounds: ClipBounds; readonly chunk?: ScenePageCoords }
 );
 
-/**
- * Contiguous quads: 4 vertices followed by their 6 triangle indices (0,1,2 and 0,2,3 relative
- * to the quad). Positions are world XYZ, UVs are tile-local with V increasing down,
- * colors are RGB in [0,1] or normalized bytes, and each vertex has an integer owner XYZ.
- * All four vertices of a quad share one tile ID and owner. Canvas can read the same quads
- * and depth-sort them after projection. Positions can extend beyond the owner voxel.
- */
-export interface MeshBucketBuffers {
-  readonly positions: Float32Array;
-  readonly colors: Float32Array | Uint8Array;
-  readonly uvs: Float32Array;
-  readonly tileIds: Uint16Array | Uint32Array;
-  readonly ownerCoords: Int32Array;
-  readonly indices: Uint32Array;
-  readonly quadCount?: number;
-  readonly vertexCount?: number;
-  readonly byteLength?: number;
-}
-
 /** World-space AABB of vertices, with fractional coordinates allowed. */
 export type MeshBounds = Readonly<{ min: Readonly<Position>; max: Readonly<Position> }>;
 
-type MeshResultFields = Readonly<{
-  jobId: string;
-  token: RenderStateToken;
-  opaque: MeshBucketBuffers;
-  transparent: MeshBucketBuffers;
-  bounds: MeshBounds | null;
-  buildMs: number;
-  byteLength: number;
+export type Layout = "P16" | "E32";
+export type JobKey = Readonly<{
+  jobId: string; key: ScenePageKey; epoch: number; token: RenderStateToken; kind: MeshKind;
+  contentId?: string; templateVersion?: number;
+  unitId?: string;
+  /** Display-only coarse page. Its origin is relative to the same Site origin as exact geometry. */
+  lod?: { scale: number; origin: readonly [number, number, number]; hash: string };
 }>;
 
-export type MeshResult = MeshResultFields & (
-  | { readonly kind: "chunk-base"; readonly chunkKey: ScenePageKey }
-  | { readonly kind: "section-cap"; readonly chunkKey: ScenePageKey | null }
+/** P16 encodes page-local xyz and tile-local uv. E32 stores original world-space f32 xyz and uv.
+ * Site chunk-base jobs with unitId or lod pack both layouts, batch bounds and centers page-local
+ * for float64 placement. Their result summary and overhangs remain in scene coordinates.
+ * Both layouts share owner/direction/clamp flags and shade/tangent extents in meta. */
+export type Packed =
+  | { layout: "P16"; a: Uint16Array; b: Uint16Array }
+  | { layout: "E32"; xyzuv: Float32Array; tileColor: Uint32Array; metaFlags: Uint16Array };
+
+export type Batch = Packed & {
+  key: ScenePageKey; bucket: "opaque" | "transparent"; ordinal: number;
+  bounds: MeshBounds; indices: Uint16Array; centers?: Float32Array; quadCount: number; byteLength: number;
+};
+
+export type MeshSummary = Readonly<{
+  complete: boolean; bounds: MeshBounds | null; overhangs: readonly Readonly<Position>[];
+  tiles: readonly number[]; buildMs: number; byteLength: number; quadCount: number;
+  layoutQuads: Readonly<Record<Layout, number>>;
+}>;
+
+export type MeshResult = MeshSummary & {
+  job: JobKey; jobId: string; token: RenderStateToken; batches: readonly Batch[];
+} & (
+  | { kind: "chunk-base"; chunkKey: ScenePageKey }
+  | { kind: "section-cap"; chunkKey: ScenePageKey | null }
 );
 
-/** Sums the typed-array views submitted as mesh payload, counting each attribute once. */
-export function measureMeshResultBytes(result: Pick<MeshResult, "opaque" | "transparent">): number {
-  let bytes = 0;
-  for (const bucket of [result.opaque, result.transparent]) {
-    bytes += bucket.positions.byteLength + bucket.colors.byteLength + bucket.uvs.byteLength + bucket.tileIds.byteLength
-      + bucket.ownerCoords.byteLength + bucket.indices.byteLength;
-  }
-  return bytes;
+export function measureBatchBytes(batch: Packed & Pick<Batch, "indices" | "centers">) {
+  return batch.indices.byteLength + (batch.centers?.byteLength ?? 0) + (batch.layout === "P16"
+    ? batch.a.byteLength + batch.b.byteLength
+    : batch.xyzuv.byteLength + batch.tileColor.byteLength + batch.metaFlags.byteLength);
+}
+
+/** Sum the live typed-array views, including transparent centers. */
+export function measureMeshResultBytes(result: Pick<MeshResult, "batches">): number {
+  return result.batches.reduce((sum, batch) => sum + measureBatchBytes(batch), 0);
 }
 
 export function sameSceneRevision(a: SceneQueryRevision, b: SceneQueryRevision): boolean {

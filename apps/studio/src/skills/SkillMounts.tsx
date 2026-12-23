@@ -2,13 +2,14 @@ import { useState } from "react";
 import { isBuiltinSkillId } from "../../../../packages/core/src/skills/builtins.ts";
 import { guidanceLimits, type GuidancePin, type GuidanceSkill } from "../../../../packages/core/src/skills/guidance.ts";
 import { SkillLibraryButton, SkillPreview } from "./SkillLibraryDialog.tsx";
-import { saveLibrarySkill, type GuidanceState } from "./storage.ts";
+import type { GuidanceState, SkillInput } from "./storage.ts";
 
 const pinFor = ({ skillId, contentHash, name }: GuidanceSkill): GuidancePin => ({ skillId, contentHash, name });
 
-export function SkillMounts({ pins, library, blobs, change, validate, reload }: {
+export function SkillMounts({ pins, library, blobs, change, validate, saveSkill, deleteSkill }: {
   pins: GuidancePin[]; library: GuidanceState["library"]; blobs: GuidanceState["blobs"];
-  change: (pins: GuidancePin[]) => void; validate: (pins: GuidancePin[]) => void; reload: () => Promise<void>;
+  change: (pins: GuidancePin[]) => void; validate: (pins: GuidancePin[]) => void;
+  saveSkill: (input: SkillInput) => Promise<void>; deleteSkill: (id: string) => Promise<void>;
 }) {
   const [problem, setProblem] = useState("");
   const [restoring, setRestoring] = useState(false);
@@ -33,8 +34,7 @@ export function SkillMounts({ pins, library, blobs, change, validate, reload }: 
     setRestoring(true);
     setProblem("");
     try {
-      await saveLibrarySkill({ skillId: pin.skillId, name: pin.name, description: blob.description, content: blob.content }, "user");
-      await reload();
+      await saveSkill({ skillId: pin.skillId, name: pin.name, description: blob.description, content: blob.content });
     } catch (error) { setProblem(error instanceof Error ? error.message : String(error)); }
     finally { setRestoring(false); }
   }
@@ -64,7 +64,7 @@ export function SkillMounts({ pins, library, blobs, change, validate, reload }: 
         </div>
       </li>;
     })}</ol>}
-    <div><SkillLibraryButton label="打开技能库" library={library} reload={reload} skillAction={(skill, showError) => {
+    <div><SkillLibraryButton label="打开技能库" library={library} saveSkill={saveSkill} deleteSkill={deleteSkill} skillAction={(skill, showError) => {
       const mounted = pins.some(pin => pin.skillId === skill.skillId);
       return <button type="button" disabled={mounted || pins.length >= guidanceLimits.mountedSkills}
         onClick={() => mount([...pins, pinFor(skill)], showError)}>{mounted ? "已挂载" : "挂载到此节点"}</button>;

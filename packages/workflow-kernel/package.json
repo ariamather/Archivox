@@ -1,6 +1,6 @@
 {
   "name": "@voxel/workflow-kernel",
-  "version": "2.0.2",
+  "version": "2.1.0",
   "private": true,
   "type": "module",
   "exports": {
@@ -15,6 +15,8 @@
     "./agentProgramsV2Templates": "./src/agentProgramsV2Templates.ts",
     "./agentProgramsV2Transform": "./src/agentProgramsV2Transform.ts",
     "./blockCatalogData": "./src/blockCatalogData.ts",
+    "./blockCollision": "./src/blockCollision.ts",
+    "./blockGeometry": "./src/blockGeometry.ts",
     "./buildCollision": "./src/buildCollision.ts",
     "./buildInspection": "./src/buildInspection.ts",
     "./headlessScene": "./src/headlessScene.ts",
@@ -36,6 +38,10 @@
   },
   "dependencies": {
     "@jitl/quickjs-wasmfile-release-sync": "0.32.0",
+    "@voxel-studio/schematic": "workspace:*",
+    "@voxel/agent-tools": "workspace:*",
+    "@voxel/core": "workspace:*",
+    "@voxel/mod-resources": "workspace:*",
     "quickjs-emscripten-core": "0.32.0"
   }
 }

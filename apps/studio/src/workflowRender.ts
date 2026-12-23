@@ -2,16 +2,17 @@ import { normalizeFilterSpec, type SceneBlock } from "../../../packages/core/src
 import type { WorkflowView } from "../../../packages/core/src/workflow.ts";
 import type { BlockPreviewResource } from "../../../packages/mod-resources/src/models.ts";
 import type { Object3D } from "three";
-import { applyViewClip, captureRequirements, wholeBuild } from "@voxel/workflow-kernel/buildInspection";
-import { withCaptureRenderer } from "./buildRenderer.ts";
+import { applyViewClip, wholeBuild } from "@voxel/workflow-kernel/buildInspection";
+import { encodeCanvasPng, withCaptureRenderer } from "./buildRenderer.ts";
 import type { Size } from "./scene.ts";
 import { arrayPageScene } from "./projectSceneProjection.ts";
 import { prepareQueryTemplates } from "./templateAppearances.ts";
 import type { WorkflowImageSize } from "./workflowSavedViews.ts";
 import { checkWorkflowPanelSize, encodeWorkflowPng, type WorkflowImageBox } from "./workflowViewImages.ts";
+import { preflightToolRows, sceneToolBudget } from "./sceneToolRead.ts";
 
 export type WorkflowRenderScene = { size: Size; dataVersion?: number; previews: ReadonlyMap<string, BlockPreviewResource> };
-export type WorkflowRenderOptions = { dimensions?: WorkflowImageSize; showGround?: boolean; perspectiveZoom?: number };
+export type WorkflowRenderOptions = { dimensions?: WorkflowImageSize; showGround?: boolean; strictEvidence?: boolean; perspectiveZoom?: number };
 const defaultResolution = { width: 768, height: 768 };
 let queue: Promise<unknown> = Promise.resolve();
 
@@ -38,6 +39,7 @@ async function prepareScene(view: WorkflowView, blocks: readonly SceneBlock[], s
   const ground = showGround ?? (!cuts.some(Boolean) && view.kind !== "interior");
   const baseFilter = normalizeFilterSpec({ display: { showGrid: false, showGround: ground } });
   const filter = cuts.reduce<ReturnType<typeof normalizeFilterSpec>>((current, cut) => applyViewClip(current, cut), baseFilter);
+  preflightToolRows(blocks, sceneToolBudget("workflow view render", { signal }));
   const source = arrayPageScene(blocks);
   const templates = await untilAbort(prepareQueryTemplates(source, scene.dataVersion, signal), signal);
   return { source, templates, filter };
@@ -50,19 +52,22 @@ function enqueue<T>(work: () => Promise<T>, signal?: AbortSignal) {
 }
 
 export async function renderWorkflowView(view: WorkflowView, blocks: readonly SceneBlock[], scene: WorkflowRenderScene, signal?: AbortSignal,
-  { dimensions = defaultResolution, showGround, perspectiveZoom }: WorkflowRenderOptions = {}) {
+  { dimensions = defaultResolution, showGround, strictEvidence, perspectiveZoom }: WorkflowRenderOptions = {}) {
   const resolution = { ...dimensions };
   checkWorkflowPanelSize(resolution);
   return enqueue(async () => {
     const { source, templates, filter } = await prepareScene(view, blocks, scene, showGround, signal);
     return withCaptureRenderer(resolution, signal, async renderer => {
+      if (strictEvidence && renderer.backend !== "webgl") throw new Error("审批截图需要 WebGL 2。");
       renderer.setCaptureScene(source.query, filter, {
+        // Approval PNGs depend on per-cell triangle edges and UV interpolation.
+        greedy: !strictEvidence,
         ...templates, size: scene.size, previews: scene.previews, materialReady: true, templateDataVersion: scene.dataVersion,
       });
       renderer.showPose({ ...view, perspectiveZoom });
-      await renderer.awaitReady(captureRequirements, signal);
+      const blob = await renderer.captureReadback(canvas => encodeCanvasPng(canvas), signal);
       signal?.throwIfAborted();
-      return encodeWorkflowPng(await renderer.snapshot(), resolution, signal);
+      return encodeWorkflowPng(blob, resolution, signal);
     });
   }, signal);
 }

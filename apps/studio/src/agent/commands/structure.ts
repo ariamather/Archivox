@@ -8,8 +8,11 @@ import type { AgentEditor, ConfirmedBuildContext } from "../buildSnapshot";
 import type { AgentBuildBinding } from "../useAgentScope";
 import { isStructureDialog, matchesBuildGuards } from "./guards";
 import { SceneOverlay } from "../../../../../packages/core/src/index";
-import { saveProjectPatch } from "../../storage";
+import {
+  bindAgentSceneWrite, commitAgentOperation, emptyAgentDiff, AgentProjectWriteUnknown,
+} from "../../projectStore/agentWrites.ts";
 import type { OperationContext } from "../../agentOperations";
+import { ProjectWriteSupersededError } from "../../projectWriteSet.ts";
 
 export type AgentPanels = {
   dialog?: string;
@@ -87,30 +90,27 @@ async function setStructureComponents(build: AgentBuildBinding, context: Confirm
   const { count, changes } = readManualComponents(components, context.projectBounds, context.parts ?? []);
   const operation = build.handle.beginOperation("正在保存结构部件", { saving: true });
   try {
-    const stage: Parameters<typeof operation.commitEdit>[0] = history => history.stageEdit({ partChanges: changes,
-      meta: { label: "更新结构部件", author: "agent", time: Date.now() } });
-    if (keyed) {
-      const { head, history } = context.projectScene;
-      const patch = stage(new SceneOverlay(history));
-      const data = { ...readBuildContextTool("scene_state", {}, context), revision: head.generation + Number(!!patch), components: count };
-      const saved = await saveProjectPatch({ head, patch, opId: keyed.key, projectScene: context.projectScene,
-        verifyCurrent: () => { operation.verify(); build.verifyBuild(context); },
-        agentOperation: { digest: keyed.digest, receipt: { ...keyed.receipt, status: "committed", scope: "durable" }, result: data } });
-      if (patch) await operation.refresh({ head: saved.head, receipt: saved.receipt, patch });
-      operation.verify();
-      const live = build.readBuild(true);
-      editor.agent.pruneParts(new Set(live.parts?.map(part => part.id)));
-      return data;
-    }
-    const committed = await operation.commitEdit(stage);
+    if (!keyed?.authority) throw new Error("Changing components requires a keyed Agent operation.");
+    const { head, history } = context.projectScene;
+    const overlay = new SceneOverlay(history);
+    const patch = overlay.stageEdit({ partChanges: changes, meta: { label: "更新结构部件", author: "agent", time: Date.now() } });
+    const data = { ...readBuildContextTool("scene_state", {}, context), revision: head.generation + Number(!!patch), components: count };
+    const authority = bindAgentSceneWrite(keyed.authority, operation.scope, build.handle.id, context, () => build.readBuild(true),
+      { settleComponentWrite: true });
+    const saved = await commitAgentOperation(head, keyed.authority.owner, keyed.key, context,
+      { patch, overlay, diff: emptyAgentDiff(head, keyed.key) },
+      { digest: keyed.digest, receipt: { ...keyed.receipt, status: "committed", scope: "durable" }, result: data }, authority);
+    if (saved.change) await operation.refresh(saved.change, {
+      signal: keyed.authority.signal ?? build.handle.signal, verifyCurrent: keyed.authority.verify,
+    });
     operation.verify();
-    const current = build.readBuild(true);
-    if (committed) {
-      const { head, project: { history } } = committed;
-      if (current.revision !== head.generation) throw new Error("工程已更新，请重新读取。");
-      editor.agent.pruneParts(new Set(history.parts().map(part => part.id)));
-    }
-    return { ...readBuildContextTool("scene_state", {}, current), components: count };
+    const live = build.readBuild(true);
+    editor.agent.pruneParts(new Set(live.parts?.map(part => part.id)));
+    keyed.authority.beforeDelivery?.(async () => build.verify());
+    return saved.operation?.result ?? data;
+  } catch (error) {
+    if (error instanceof AgentProjectWriteUnknown || error instanceof ProjectWriteSupersededError) operation.refreshAfterRelease();
+    throw error;
   } finally { operation.release(); }
 }
 

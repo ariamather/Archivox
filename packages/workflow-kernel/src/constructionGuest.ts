@@ -1,8 +1,11 @@
 import syncVariant from "@jitl/quickjs-wasmfile-release-sync";
 import { newQuickJSWASMModuleFromVariant, newVariant, type QuickJSHandle } from "quickjs-emscripten-core";
 
-export async function createConstructionGuest(wasmLocation: string | undefined, getDeadline: () => number, importError: string) {
-  const variant = wasmLocation ? newVariant(syncVariant, { wasmLocation }) : syncVariant;
+export async function createConstructionGuest(wasmLocation: string | undefined, getDeadline: () => number, importError: string,
+  wasmBinary?: ArrayBuffer) {
+  if (wasmLocation && wasmBinary) throw new Error("Conflicting construction WASM sources.");
+  const variant = wasmBinary ? newVariant(syncVariant, { wasmBinary }) :
+    wasmLocation ? newVariant(syncVariant, { wasmLocation }) : syncVariant;
   const wasm = await newQuickJSWASMModuleFromVariant(variant);
   const deadline = getDeadline();
   const runtime = wasm.newRuntime();

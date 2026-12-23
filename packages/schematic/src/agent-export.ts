@@ -1,20 +1,22 @@
 import { Int32 } from "nbtify";
 import type { SceneBlock } from "../../core/src/index.ts";
-import { encodeSchematic, type SchematicDocument } from "./index.ts";
+import { encodeSchematic, type SchematicDocument } from "./sponge.ts";
 import { type BlueprintExportResult, type Vector, blockState, checkExchangeBytes, compoundList, crossFormatWarnings,
   nbtCompound, nbtList, readJavaNbt, stateParts, validatedBlocks, validatedPlotBlocks, writeJavaNbt } from "./exchange-common.ts";
 import { encodeGenMc } from "./genmc.ts";
 import { encodeLitematica } from "./litematica.ts";
 import { java1201PropertyDomains } from "./java-catalog.ts";
-import { encodeAgentBedrock } from "./agent-export-bedrock.ts";
+import { encodeSmallBedrock } from "./bedrockParts.ts";
 import targets from "./data/agent-export-targets.json" with { type: "json" };
 import catalog from "./data/genmc-java.json" with { type: "json" };
 import { materialNoteInstrument, noteInstrument } from "./note-instruments.ts";
 
-export const agentExportFormats = ["json", "mcfunction", "mcpack", "mcstructure", "litematic", "schem"] as const;
+export const agentExportFormats = ["json", "mcfunction", "mcpack", "mcstructure", "litematic", "schem", "nbt"] as const;
 export type AgentExportFormat = typeof agentExportFormats[number];
 type Target = typeof targets[number];
 type ExportOptions = { title: string; revision: number; version?: string; clearVolume?: boolean;
+  /** Legacy callers expect the cropped Litematica region at zero. */
+  preserveLitematicaOffset?: boolean;
   spawn?: NonNullable<Parameters<typeof encodeGenMc>[3]>["spawn"] };
 
 const states = catalog as Record<string, Record<string, readonly string[]>>;
@@ -198,17 +200,18 @@ async function javaSchematic(document: SchematicDocument, blocks: readonly Scene
   }, false, undefined, "Schematic");
 }
 
-export async function encodeAgentExport(format: AgentExportFormat, document: SchematicDocument, input: readonly SceneBlock[], options: ExportOptions)
-: Promise<BlueprintExportResult & { size?: Vector; replaced?: Record<string, string>; structures?: readonly string[]; version?: string }> {
+export async function encodeAgentExport(format: Exclude<AgentExportFormat, "nbt">, document: SchematicDocument, input: readonly SceneBlock[], options: ExportOptions)
+: Promise<BlueprintExportResult & { size?: Vector; offset?: Vector; replaced?: Record<string, string>; structures?: readonly string[]; version?: string }> {
   const states = format === "json" || format === "mcfunction" ? validatedBlocks(document, input) : validatedPlotBlocks(document, input);
   const blocks = input.filter(block => !air.has(states.get(block.state)!.name));
   if (format === "json") return encodeGenMc(document, blocks, { title: options.title }, { revision: options.revision, spawn: options.spawn });
   const resolved = resolveNoteInstruments(blocks);
   if (format === "mcfunction") return javaFunction(document, resolved, options.clearVolume === true);
-  const cropped = narrowBounds(document, resolved, format === "schem");
+  const keepOffset = format === "schem" || (format === "litematic" && options.preserveLitematicaOffset === true);
+  const cropped = narrowBounds(document, resolved, keepOffset);
   validatedBlocks(cropped.document, cropped.blocks);
   if (format === "mcpack" || format === "mcstructure") {
-    return encodeAgentBedrock(format, cropped.document, cropped.blocks, options.title, agentExportName(options.title));
+    return encodeSmallBedrock(format, cropped.document, cropped.blocks, options.title, agentExportName(options.title));
   }
   const target = targets.find(row => row.version === (options.version ?? "1.20.1"));
   if (!target) throw new Error("Unknown Java export version.");
@@ -221,5 +224,5 @@ export async function encodeAgentExport(format: AgentExportFormat, document: Sch
     return { bytes, warnings, ...extra };
   }
   const litematica = await encodeLitematica(javaDoc, converted.blocks, { title: options.title, litematicaVersion: target.litematica });
-  return { ...litematica, warnings: [...warnings, ...litematica.warnings], ...extra };
+  return { ...litematica, warnings: [...warnings, ...litematica.warnings], ...extra, ...(keepOffset && { offset: javaDoc.offset }) };
 }

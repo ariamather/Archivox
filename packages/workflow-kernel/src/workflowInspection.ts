@@ -19,6 +19,17 @@ import { wholeBuild } from "./buildInspection.ts";
 import type { WorkflowBuildPhase } from "./agentProgramsV2Model.ts";
 import { workflowViewLimit } from "./workflowViewLimit.ts";
 
+/** Inspect one leg of a Site route using the same movement rules as workflow review. */
+export function inspectSiteCirculation(blocks: SceneBlock[], size: WorkflowSize, entry: [number,number,number], goal: [number,number,number]) {
+  const { assessment } = inspectWorkflowCandidate({
+    candidate: { candidateId: "site", ownership: [] }, nodeId: "review", phase: "whole", repair: { build: "build" },
+    inspection: { rules: { floating_clusters: "off", door_clearance: "off", stair_headroom: "off",
+      enclosure_seal: "off", facade_symmetry: "off", circulation_reachability: "error" } },
+    blocks, size, delivery: { kind: "walkable", entry, targets: [{ id: "exit", name: "出口", feet: goal }] },
+  });
+  return assessment?.targets[0]?.status === "reached";
+}
+
 export type { WorkflowInspectionExemptions } from "./workflowInspectionRules.ts";
 
 export interface WorkflowInspectionInput<ReviewId extends string = string, RepairId extends string = string> {

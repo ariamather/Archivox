@@ -1,8 +1,9 @@
+import { planGrowth } from "./planGrowth.ts";
 import { axes, isWorkflowObject as isRecord } from "../../core/src/workflowGeometry.ts";
 import { coordinateKey } from "../../core/src/sceneOverlay.ts";
 import type { Position, SceneBlock } from "../../core/src/index.ts";
 import { parseBlockState } from "../../mod-resources/src/blockstates.ts";
-import { AIR, blockState, stateParts } from "../../schematic/src/exchange-common.ts";
+import { AIR, blockState, stateParts } from "@voxel-studio/schematic/nbt";
 import { checkScope, checkWriteMask, contains, inEditMask, readEditBinding, readEditList, readEditRecord, readPosition,
   requireConstructionScene, type BlockRange, type EditBinding, type ScopedEditContext } from "./index.ts";
 
@@ -120,7 +121,14 @@ function matchesState(old: SceneBlock | undefined, state: string | null) {
   return parsed !== null && blockState(parsed.id, parsed.properties) === state;
 }
 
-export function planBuildEdit(context: ScopedEditContext, value: unknown): { changes: SceneBlock[]; diff: BuildEditDiff } {
+export function buildGrowth({ projectBounds: { max }, expandable }: ScopedEditContext & { projectBounds: BlockRange }, changes: SceneBlock[]) {
+  const result = planGrowth({ width: max.x + 1, height: max.y + 1, length: max.z + 1 }, expandable === true, changes);
+  if (!result.ok) throw new BuildEditError("position_outside_project",
+    `Position (${coordinateKey(result.at)}) is outside the project bounds. Expand the selection or resize the project first.`);
+  return result.plan;
+}
+
+export function planBuildEdit(context: ScopedEditContext, value: unknown) {
   const request = parseBuildEditRequest(value);
   const { operationId, range, edits } = request;
   checkScope(context, request);
@@ -129,7 +137,7 @@ export function planBuildEdit(context: ScopedEditContext, value: unknown): { cha
   const changes: SceneBlock[] = [];
   for (const { position, state } of edits) {
     const key = coordinateKey(position);
-    if (!contains(context.projectBounds, position)) {
+    if (!context.expandable && !contains(context.projectBounds, position)) {
       throw new BuildEditError("position_outside_project", `Position (${key}) is outside the project bounds.`);
     }
     if (!inEditMask(context.selectionMask, key)) {
@@ -147,5 +155,5 @@ export function planBuildEdit(context: ScopedEditContext, value: unknown): { cha
     recordBuildChange(diff, position, old?.state ?? null, state, !old);
     changes.push({ ...position, state: state ?? AIR });
   }
-  return { changes, diff };
+  return { changes, diff, growth: buildGrowth(context, changes) };
 }

@@ -1,12 +1,15 @@
 import {
   emitVoxelFaceQuad, isVoxelAir, isVoxelFaceVisible, resolveVoxelFaceDirection, resolveVoxelShape, resolveVoxelTemplateShape,
   resolveVoxelTileSpec, voxelFaceNeighborDirection, VOXEL_DIRECTIONS, type VoxelBox, type VoxelShape,
-} from "./buildVoxelFaces.ts";
+} from "./voxelFaces.ts";
 import type { BuildHit } from "./buildGeometry.ts";
 import type { ChunkMeshOptions } from "./chunkMeshBuilder.ts";
 import { buildPositionKey, type BuildPosition } from "@voxel/workflow-kernel/buildInspection";
+import { decodeBlockState } from "@voxel/workflow-kernel/blockGeometry";
+import { vanillaCollision } from "@voxel/workflow-kernel/blockCollision";
+import { voxelBox } from "./fallbackVoxelGeometry.ts";
 import { standardFaceVisible, boxContainsPickOrigin, sectionNeighborPosition, type SectionFaceGeometry, type SectionFaceIndex, type SectionFaceMaterial,
-  type SectionPoint, type SectionVoxel, type SectionVoxelResolver } from "./sectionCapMesh.ts";
+  type SectionPoint, type SectionVoxel, type SectionVoxelResolver } from "./voxelFaces.ts";
 import type { Size } from "./scene.ts";
 
 const origin = { x: 0, y: 0, z: 0 };
@@ -106,6 +109,23 @@ export function selectSceneSurface(voxelAt: VoxelAt, hit: BuildHit,
   return queue.map(({ block }) => block);
 }
 
+const collisionByShape = new WeakMap<VoxelShape, { state: string; boxes: readonly VoxelBox[] }>();
+const passableProxy = /^(?:minecraft:)?(?:water|lava|torch|wall_torch)$/;
+
+function physicalBoxes({ shape, block }: SectionVoxel<VoxelShape>): readonly VoxelBox[] {
+  const { state } = block;
+  const cached = collisionByShape.get(shape);
+  if (cached?.state === state) return cached.boxes;
+  if (shape.boxes.some(part => part.material)) return shape.boxes;
+  const collision = vanillaCollision(decodeBlockState(state));
+  if (collision !== undefined) {
+    const boxes = collision.map(voxelBox);
+    collisionByShape.set(shape, { state, boxes });
+    return boxes;
+  }
+  return shape.passable || passableProxy.test(shape.id) ? [] : shape.boxes;
+}
+
 export function sceneCollides(voxelAt: VoxelAt, { width, height, length }: Size, min: BuildPosition, max: BuildPosition) {
   if (min.y < -epsilon) return true;
   const lower = [min.x, min.y, min.z];
@@ -113,10 +133,11 @@ export function sceneCollides(voxelAt: VoxelAt, { width, height, length }: Size,
   for (let y = Math.max(0, Math.floor(min.y) - 1); y < Math.min(height, Math.ceil(max.y) + 1); y++) {
     for (let z = Math.max(0, Math.floor(min.z) - 1); z < Math.min(length, Math.ceil(max.z) + 1); z++) {
       for (let x = Math.max(0, Math.floor(min.x) - 1); x < Math.min(width, Math.ceil(max.x) + 1); x++) {
-        const shape = voxelAt({ x, y, z })?.shape;
-        if (!shape || shape.passable || /^(?:minecraft:)?(?:water|lava|torch|wall_torch)$/.test(shape.id)) continue;
+        const voxel = voxelAt({ x, y, z });
+        if (!voxel) continue;
         const origin = [x, y, z];
-        if (shape.boxes.some(part => origin.every((value, axis) => upper[axis] > value + part.min[axis] + epsilon
+        if (physicalBoxes(voxel).some(part => origin.every((value, axis) =>
+          lower[axis] < upper[axis] && part.min[axis] < part.max[axis] && upper[axis] > value + part.min[axis] + epsilon
           && lower[axis] < value + part.max[axis] - epsilon))) return true;
       }
     }

@@ -2,31 +2,49 @@ import { workflowReadSource } from "./workflowReadSource.ts";
 import type { WorkflowSummaryHistory } from "./workflowArtifacts.ts";
 import { importedShellBounds, newShellSource, verifyWorkflowBuildShell } from "./workflowExecutionInterior.ts";
 import { SceneOverlay, type SceneHistory } from "../../../packages/core/src/index.ts";
+import { freezeHistoryValue } from "../../../packages/core/src/historySteps.ts";
 import { workflowHumanApproval, type WorkflowRun } from "../../../packages/core/src/workflow.ts";
 import { isWorkflowInstance, workflowPolicyPreset, workflowShellSourceFor,
-  readWorkflowGraph, type WorkflowGraph } from "../../../packages/core/src/workflowGraph.ts";
+  readWorkflowGraph, workflowUsesPlot, type WorkflowGraph } from "../../../packages/core/src/workflowGraph.ts";
 import { createTemplateGraph, defaultWorkflowTemplateFor, isFirstClassWorkflowTemplate,
   type FirstClassWorkflowTemplate } from "../../../packages/core/src/workflowTemplates.ts";
 import { sameWorkflowValue } from "../../../packages/core/src/workflowScene.ts";
 import { withBuildContext, type BuildContext } from "./buildContext.ts";
 import { buildProjectBounds } from "../../../packages/agent-tools/src/build-edit.ts";
 import { libraryStorage } from "./libraryStorage.ts";
-import { confirmedProjectHistory, requireProjectCommit, type ConfirmedSceneWrite, type ProjectSceneBinding } from "./projectWriteSet.ts";
+import { confirmedProjectHistory, matchesSavedHead, ProjectConflictError, requireProjectCommit, sameProjectScene,
+  type ConfirmedSceneWrite, type ProjectSceneBinding } from "./projectWriteSet.ts";
+import { projectCommitDigest } from "./projectPersistenceProtocol.ts";
+import { type ProjectLiveScope, checkProjectLiveScope, type WorkflowLiveWriteScope } from "./projectStore/scope.ts";
+import {
+  type WorkflowServiceRoute, type WorkflowToolAction, type WorkflowServiceActor, bindWorkflowFailure,
+  bindWorkflowToolScope, requireWorkflowRoute, verifyWorkflowStart, workflowServiceActor,
+  workflowSceneAuthority,
+} from "./projectStore/workflowWrites.ts";
+import { workflowReadScope } from "./workflowExecutionStorage.ts";
 import { fields, integer, readWorkflowProtocolPage, record, string, summarizeCurrentWorkflow, workflowLayoutPage,
   workflowProjectionNode, workflowProtocolPage } from "./workflowArtifacts.ts";
 import { materializeWorkflowBlocks } from "./workflowCandidateBatch.ts";
-import { WorkflowInputError, type WorkflowAgentMutation, type WorkflowCaller, type WorkflowHost, type WorkflowToolName } from "./workflowEndpoint.ts";
+import { WorkflowInputError, WorkflowStorageError, type WorkflowAgentMutation, type WorkflowCaller, type WorkflowHost, type WorkflowToolName } from "./workflowEndpoint.ts";
+import { workflowStorageRefusal } from "./workflowStepRecovery.ts";
 import { recordWorkflowGuidance } from "./workflowGuidanceBinding.ts";
-import { announceWorkflowUpdate, checkedWorkflowReceipt, commitWorkflowExecution, commitWorkflowRunCreation, executionReceipt,
-  loadWorkflowProject, readWorkflowExecutionState, verifyWorkflowHost, workflowApprovalSize, workflowConflict, workflowMarker,
-  workflowCreationReceiptId, type ExecutionReceipt, type ExecutionRow, type PersistentWorkflowHost, type WorkflowProject } from "./workflowExecutionStorage.ts";
+import {
+  announceWorkflowUpdate, checkedWorkflowReceipt, executionReceipt, loadWorkflowProject,
+  readWorkflowExecutionReceipt, readWorkflowExecutionState, verifyWorkflowHost, workflowConflict,
+  workflowMarker, workflowCreationReceiptId, type ExecutionRow, type PersistentWorkflowHost,
+  type WorkflowProject,
+} from "./workflowExecutionStorage.ts";
+import {
+  commitWorkflowExecution, commitWorkflowRunCreation, workflowApprovalSize,
+} from "./projectStore/workflowWrites.ts";
 import { interiorShellRequired, newWorkflowRun, nextWorkflowVersion, reduceWorkflowRun,
   workflowDigest, type WorkflowReductionEffects, type WorkflowRunCommand, type WorkflowTransitionContext } from "./workflowRunState.ts";
 import { workflowViewPosition, storableWorkflowImage, workflowReviews, workflowViewKey, workflowViewLimit } from "./workflowSavedViews.ts";
-import { attachReplicationReference, commitActiveWorkflowMode, readReplicationAuthority, workflowGuards as guards } from "./workflowReplicationServiceStorage.ts";
+import { attachReplicationReference, commitActiveWorkflowMode, workflowGuards as guards } from "./workflowReplicationServiceStorage.ts";
+import { readReplicationAuthority } from "./workflowReferenceStorage.ts";
 import { invalidateReplicationState, replicationReviewPage } from "./workflowReplicationPolicy.ts";
 import { executeReplicationUntilGate, workflowStepCompact, workflowStepDigest } from "./workflowReplicationServiceExecution.ts";
-import { dispatchWorkflowCommand, workflowStepActions,
+import { dispatchWorkflowCommand, projectWorkflowCommand, workflowStepActions,
   type WorkflowStep } from "./workflowCommandDispatcher.ts";
 import { analyzeWorkflowRunGraph } from "../../../packages/core/src/workflowRunProjection.ts";
 import { buildUsesPlot, workflowCandidateSource, workflowInstanceState, workflowInteriorRouting, workflowIsInterior, workflowNeedsApprovedShell, workflowRunConfig, workflowShellReview } from "./workflowRunGraph.ts";
@@ -37,16 +55,19 @@ import { workflowBuildPlot, workflowUsesFreePlot } from "./workflowBuildScope.ts
 import { workflowAffectedNodes, workflowRollbackNodes } from "./workflowRunInvalidation.ts";
 import { assertFreePlotScope, freePlotCreationIssue } from "./workflowFreePlot.ts";
 import { copyExecution, type PreparedStep } from "./workflowServiceScene.ts";
+import { captureWorkflowUnitCandidates } from "./workflowUnitCandidates.ts";
 import { applyApprove, applyConfigure, applyDomainCommand, applyExecute, applyInspectionWaiver, applyRerun, applyRollback, applyShellDecision,
   type WorkflowStepContext } from "./workflowServiceActions.ts";
 import { workflowCanReconcileLayout } from "./workflowServiceRouting.ts";
 import { isWorkflowCaller } from "./workflowApprovalAuthority.ts";
 import { workflowRepairAuthority } from "./workflowLayoutRepairPolicy.ts";
-import { readReferencePayload } from "./workflowReferenceStorage.ts";
+import { readReferencePayload } from "./projectStore/assets.ts";
 import { workflowAgentReceipt } from "./workflowAgentReceipt.ts";
 import { workflowCompactDto, type WorkflowDeltaOrigin } from "./workflowCompactDto.ts";
 import { workflowDeltaOrigin } from "./workflowDeltaOrigin.ts";
 import { readCompactWorkflowSnapshot, readWorkflowSnapshot, workflowStepRefusal, workflowWriteSnapshot, type WorkflowWriteProjection } from "./workflowServiceSnapshot.ts";
+import { readForTool, readToolBase, sceneToolBudget } from "./sceneToolRead.ts";
+import { projectWorkflowReviewHistory, readWorkflowHistoryScene, workflowHistoryRead } from "./workflowHistoryRead.ts";
 
 type RequestedStep = WorkflowStep & { compact: boolean };
 
@@ -82,17 +103,16 @@ function readWorkflowStep(args: Record<string, unknown>, caller: WorkflowCaller,
     opId: string(args.opId, "opId", 128), input: args.input === undefined ? {} : record(args.input, "Workflow input"), caller, owner, windowId, compact: readStepCompact(args, caller) };
 }
 
-async function activeHistory(project: WorkflowProject, context: BuildContext & ProjectSceneBinding) {
+async function activeHistory(project: WorkflowProject, context: BuildContext & ProjectSceneBinding, scope: ProjectLiveScope) {
   if (project.generation !== context.revision || project.cursor !== context.timeline.position) throw workflowConflict(project);
-  const history = await confirmedProjectHistory(project, context.projectScene);
+  const history = await confirmedProjectHistory(project, context.projectScene, scope);
   return history;
 }
 
-async function verifyWorkflowSnapshot(host: WorkflowHost, context: BuildContext, row: ExecutionRow, signal?: AbortSignal) {
-  const current = await readWorkflowExecutionState(context.projectId);
-  verifyWorkflowHost(host, context, signal);
-  if (!current.project || current.project.summary.archived || current.project.generation !== context.revision ||
-      current.project.cursor !== context.timeline.position || !current.run || current.run.archived ||
+async function verifyWorkflowSnapshot(project: WorkflowProject, row: ExecutionRow, scope: ProjectLiveScope) {
+  const current = await readWorkflowExecutionState(project.id, scope);
+  checkProjectLiveScope(scope);
+  if (!matchesSavedHead(current.project, project) || !current.run || current.run.archived ||
       current.run.run.runId !== row.run.runId || current.run.run.runVersion !== row.run.runVersion) {
     throw workflowConflict(current.project);
   }
@@ -139,32 +159,54 @@ function assertPlotCreation(graph: WorkflowGraph, context: BuildContext, history
 function creationWinner(project: WorkflowProject, next: ExecutionRow, history: SceneHistory,
   saved: Awaited<ReturnType<typeof readWorkflowExecutionState>>) {
   const { project: head, run } = saved;
-  if (!head || !run || run.archived || run.run.runVersion !== next.run.runVersion || isStale(run, head, history)) return;
-  if (head.baseId !== project.baseId || head.headEditId !== project.headEditId || head.cursor !== project.cursor) return;
-  const activated = project.summary.workflowMode !== "strict_replication" && head.summary.workflowMode === "strict_replication";
-  if (head.generation === project.generation + Number(activated)) return { head, run };
+  if (!head || head.summary.archived || !run || run.archived || run.run.projectId !== head.id ||
+      run.run.runVersion !== next.run.runVersion || run.run.preset !== next.run.preset ||
+      !sameWorkflowValue(run.run.graph, next.run.graph) || isStale(run, head, history) || !sameProjectScene(head, project)) return;
+  const beforeMode = project.summary.workflowMode ?? "free";
+  const afterMode = next.run.preset === "replication" ? "strict_replication" : beforeMode;
+  if ((head.summary.workflowMode ?? "free") === afterMode && head.summary.title === project.summary.title &&
+      head.generation === project.generation + Number(afterMode !== beforeMode)) return { head, run };
 }
 
-async function createRun(host: PersistentWorkflowHost, context: BuildContext, args: Record<string, unknown>, caller: WorkflowCaller,
-  signal?: AbortSignal, mutation?: WorkflowAgentMutation) {
+function isOpeningRace(error: unknown) {
+  return error instanceof ProjectConflictError || error instanceof Error &&
+    ["Studio project operation: confirmed head changed", "Studio project operation: active workflow slot changed"].includes(error.message);
+}
+
+async function createRun(host: PersistentWorkflowHost, context: BuildContext, action: WorkflowToolAction,
+  actor: WorkflowServiceActor, route: WorkflowServiceRoute, mutation?: WorkflowAgentMutation) {
+  const { args } = action, { caller } = actor;
+  const scope = bindWorkflowToolScope(route, actor);
   fields(args, [...guards, "graph", "humanApproval"], "arguments");
   const { humanApproval } = args;
   if (Object.hasOwn(args, "humanApproval") && typeof humanApproval !== "boolean") {
     throw new TypeError("humanApproval must be a boolean.");
   }
-  assertGuards(context, args);
   const id = context.projectId;
-  const saved = await readWorkflowExecutionState(id);
-  const project = loadWorkflowProject(saved, id), history = await activeHistory(project, context);
+  const replayOpening = async (runId: string) => {
+    const receiptId = workflowCreationReceiptId(id, runId);
+    const receipt = await readWorkflowExecutionReceipt(id, receiptId, await projectCommitDigest(receiptId), scope, scope.agent);
+    if (receipt && receipt.run.runId !== runId) throw workflowConflict();
+    return receipt?.result;
+  };
+  if (mutation) {
+    const replay = await replayOpening(mutation.key);
+    if (replay) return replay;
+  }
+  assertGuards(context, args);
+  const saved = await readWorkflowExecutionState(id, scope);
+  const project = loadWorkflowProject(saved, id), history = await activeHistory(project, context, scope);
+  if (!matchesSavedHead(project, route.scene.head)) throw workflowConflict(project);
   const previous = saved.run;
   const strict = project.summary.workflowMode === "strict_replication";
   const proposal = requestedGraph(args.graph, strict);
-  const verify = () => verifyWorkflowHost(host, context, signal);
+  const verify = () => checkProjectLiveScope(scope);
   const projectReceipt = mutation?.operation.receipt;
   const projectSnapshot = (row: ExecutionRow, head: WorkflowProject, persisted: boolean) => workflowWriteSnapshot({
     host, context: workflowWriteContext(context, head.generation), project: head, history, geometry: history, row, caller,
+    readHistory: workflowHistoryRead(project, scope),
     readAuthority: async () => {
-      const assets = persisted ? (await readReplicationAuthority(head, row, verify)).assets : await readReferencePayload(project);
+      const assets = persisted ? (await readReplicationAuthority(head, row, scope)).assets : await readReferencePayload(project, scope);
       return { assets, run: row.run, mode: head.summary.workflowMode ?? "free", size: head.summary.size };
     },
   }, caller === "mcp", { receipt: projectReceipt });
@@ -173,7 +215,8 @@ async function createRun(host: PersistentWorkflowHost, context: BuildContext, ar
     assertActiveGraph(row, proposal, humanApproval);
     const result = await projectSnapshot(row, head, true);
     verify();
-    const durable = mutation ? await mutation.settleOpening(head, row.run, result) : result;
+    const durable = mutation ? await mutation.settleOpening(head, row.run, result, route) : result;
+    verify();
     if (head.generation !== context.revision) await host.refresh(id);
     return durable;
   }
@@ -192,16 +235,39 @@ async function createRun(host: PersistentWorkflowHost, context: BuildContext, ar
   const shellSource = newShellSource(next.run, history.workflowState());
   if (shellSource) next.run.shellSource = shellSource;
   if (mutation) next.run.runId = mutation.key;
-  const { result, captured } = await commitWorkflowRunCreation(project, previous, next,
-    async (row, head, receipt) => workflowAgentReceipt(receipt, await projectSnapshot(row, head, false), mutation),
-    () => verifyWorkflowHost(host, context, signal, workflowUsesFreePlot(graph)));
-  if (result.status === "conflict" || result.status === "opIdReused") {
-    const committed: ExecutionReceipt | undefined = await libraryStorage().get("workflowReceipts", workflowCreationReceiptId(id, next.run.runId));
-    if (committed?.result && committed.operation?.digest === mutation?.operation.digest) return committed.result;
-    const winner = creationWinner(project, next, history, await readWorkflowExecutionState(id));
-    if (winner) return existing(winner.run, winner.head);
+  async function settleRace(useWinner: boolean) {
+    const committed = await replayOpening(next.run.runId);
+    const current = await readWorkflowExecutionState(id, scope);
+    if (committed) {
+      if (current.project?.generation !== project.generation) await host.refresh(id);
+      return committed;
+    }
+    if (!useWinner) return;
+    const winner = creationWinner(project, next, history, current);
+    if (winner && (!mutation || matchesSavedHead(winner.head, route.scene.head))) {
+      assertActiveGraph(winner.run, { graph }, workflowHumanApproval(next.run));
+      return existing(winner.run, winner.head);
+    }
   }
-  const durable = requireProjectCommit(result);
+  const opening = () => commitWorkflowRunCreation(project, previous, next,
+    async (row, head, receipt) => workflowAgentReceipt(receipt, await projectSnapshot(row, head, false), mutation),
+    () => verifyWorkflowHost(host, context, scope.signal, workflowUsesFreePlot(graph)), scope);
+  let settled: Awaited<ReturnType<typeof opening>>;
+  try { settled = await opening(); }
+  catch (error) {
+    if (!isOpeningRace(error)) throw error;
+    verify();
+    const winner = await settleRace(true);
+    if (winner) return winner;
+    throw error;
+  }
+  const { result, captured, input } = settled;
+  if (result.status === "conflict" || result.status === "opIdReused") {
+    const winner = await settleRace(result.status === "conflict");
+    if (winner) return winner;
+  }
+  const durable = requireProjectCommit(result, input);
+  verify();
   announceWorkflowUpdate(id);
   if (durable.after?.generation !== context.revision) await host.refresh(id);
   return captured.result!;
@@ -212,7 +278,7 @@ const running = new Map<string, { digest: string; abort: AbortController; promis
 
 async function applyProjectMode(host: PersistentWorkflowHost, context: BuildContext, project: WorkflowProject, history: SceneHistory,
   previous: ExecutionRow, step: RequestedStep, base: Pick<WorkflowRunCommand, "opId" | "expectedRunVersion" | "nodeId">,
-  transition: WorkflowTransitionContext, receiptId: string, digest: string, verify: () => void, mutation?: WorkflowAgentMutation) {
+  transition: WorkflowTransitionContext, receiptId: string, digest: string, scope: WorkflowLiveWriteScope) {
   const { nodeId, input } = step;
   const { projectMode } = transition;
   fields(input, ["operation", "mode"]);
@@ -233,42 +299,68 @@ async function applyProjectMode(host: PersistentWorkflowHost, context: BuildCont
   }
   const generation = project.generation + Number(changed);
   const finalProject = { ...project, generation, summary: { ...project.summary, workflowMode: mode } };
-  const readAuthority = async () => ({ ...await readReplicationAuthority(project, previous, verify), run: next.run, mode });
+  const readAuthority = async () => ({ ...await readReplicationAuthority(project, previous, scope), run: next.run, mode });
   const finalContext = workflowWriteContext(context, generation);
   const result = await workflowWriteSnapshot({ host, context: finalContext, project: finalProject, history, geometry: history, row: next,
-    caller: step.caller, readAuthority }, step.compact, {
+    caller: step.caller, readAuthority, readHistory: workflowHistoryRead(project, scope) }, step.compact, {
     step, origin: step.compact ? await workflowDeltaOrigin(previous, isStale(previous, project, history)) : undefined,
-    receipt: mutation?.operation.receipt,
   });
   const receipt = executionReceipt(receiptId, digest, next.run);
-  await recordWorkflowGuidance(next, receipt, previous, nodeId);
-  const durable = await commitActiveWorkflowMode(project, previous, next, mode, workflowAgentReceipt(receipt, result, mutation), verify);
+  await recordWorkflowGuidance(next, receipt, previous, nodeId, undefined, scope);
+  const durable = await commitActiveWorkflowMode(project, previous, next, mode, workflowAgentReceipt(receipt, result), scope);
+  checkProjectLiveScope(scope);
   if (changed) await host.refresh(context.projectId);
   return durable;
 }
 
-async function applyStep(host: PersistentWorkflowHost, context: BuildContext, args: Record<string, unknown>, step: RequestedStep,
-  operation: string, digest: string, signal?: AbortSignal, mutation?: WorkflowAgentMutation): Promise<Record<string, unknown>> {
-  const storage = libraryStorage(), projectId = context.projectId;
+type StepRoute = Readonly<{ route: WorkflowServiceRoute; actor: WorkflowServiceActor;
+  action: WorkflowToolAction & { operation: string; digest: string }; mutation?: WorkflowAgentMutation; signal: AbortSignal }>;
+
+function projectModeReplay(step: RequestedStep, mutation?: WorkflowAgentMutation) {
+  if (step.input.operation !== "mode") return;
+  try {
+    projectWorkflowCommand(step);
+    if (mutation) throw new WorkflowInputError("Only the Studio user can switch workflow mode.", undefined,
+      { reason: "human_gate", nodeId: step.nodeId });
+    fields(step.input, ["operation", "mode"]);
+    if (step.input.mode !== "free" && step.input.mode !== "strict_replication") throw new Error("Unknown project workflow mode.");
+  } catch (error) { return { error }; }
+  return { origin: "user" as const };
+}
+
+async function applyStep(host: PersistentWorkflowHost, context: BuildContext, step: RequestedStep,
+  request: StepRoute): Promise<Record<string, unknown>> {
+  const { route, actor, action: binding, mutation } = request;
+  const { args, operation, digest } = binding;
+  const scope = bindWorkflowToolScope(route, actor, request.signal);
+  const { signal } = scope;
+  const { projectId } = context;
   const receiptId = JSON.stringify([projectId, "workflow-final:" + operation]);
   const startId = JSON.stringify([projectId, "workflow-start:" + operation]);
-  const saved = await readWorkflowExecutionState(projectId, receiptId);
-  verifyWorkflowHost(host, context, signal);
-  const final = checkedWorkflowReceipt<ExecutionReceipt | undefined>(saved.receipt, digest)?.result;
-  if (final) return final;
+  const modeReplay = projectModeReplay(step, mutation);
   async function replayFinal() {
-    const receipt = await storage.get("workflowReceipts", receiptId);
-    return checkedWorkflowReceipt<ExecutionReceipt | undefined>(receipt, digest)?.result;
+    if (modeReplay?.error) throw modeReplay.error;
+    const receipt = await readWorkflowExecutionReceipt(projectId, receiptId, digest, scope, scope.agent, modeReplay?.origin);
+    if (receipt && (receipt.run.runId !== step.runId || modeReplay?.origin && receipt.run.runVersion !== nextWorkflowVersion(step.version))) {
+      throw workflowConflict();
+    }
+    return receipt?.result;
   }
   async function replayFinalAfterConflict() {
     const match = await replayFinal();
     if (match) return match;
     throw workflowConflict();
   }
+  if (!modeReplay?.error) {
+    const final = await replayFinal();
+    if (final) return final;
+  }
+  const saved = await readWorkflowExecutionState(projectId, scope, modeReplay ? undefined : startId);
   const project = loadWorkflowProject(saved, projectId);
-  const claim = checkedWorkflowReceipt(await storage.get("workflowReceipts", startId), digest);
-  assertGuards(context, args);
-  const history = await activeHistory(project, context);
+  if (!matchesSavedHead(project, route.scene.head)) throw workflowConflict(project);
+  if (!modeReplay?.error) assertGuards(context, args);
+  const history = await activeHistory(project, context, scope);
+  const readHistory = workflowHistoryRead(project, scope);
   const { nodeId, input, action, caller } = step;
   const savedRow: ExecutionRow | undefined = saved.run;
   if (!savedRow || savedRow.archived || savedRow.run.runId !== step.runId) throw workflowConflict(project);
@@ -276,22 +368,23 @@ async function applyStep(host: PersistentWorkflowHost, context: BuildContext, ar
   const analysis = analyzeWorkflowRunGraph(previous.run);
   const currentAttempt = previous.execution?.attempt;
   const stale = isStale(previous, project, history);
-  const resume = claim && action === "execute" && currentAttempt?.operation === operation && currentAttempt.caller === caller &&
-    currentAttempt.nodeId === nodeId && previous.run.nodes[nodeId]?.status === "running";
-  if (!resume && (claim || previous.run.runVersion !== step.version)) throw workflowConflict(project);
+  const expectedClaim = { id: startId, operation, digest, step };
+  const claim = saved.receipt && verifyWorkflowStart(saved.receipt, previous, project, expectedClaim);
   let startOrigin: Promise<WorkflowDeltaOrigin> | undefined;
   const getStartOrigin = () => startOrigin ??= claim
     ? Promise.resolve(claim.start).then(origin => {
       if (origin?.runVersion !== step.version) throw workflowConflict(project);
       return origin;
     }) : workflowDeltaOrigin(previous, stale, analysis);
-  const verify = () => verifyWorkflowHost(host, context, signal);
+  const verify = () => checkProjectLiveScope(scope);
   function preflight(error: unknown) {
-    return workflowStepRefusal({ host, context, project, history, geometry: history, row: previous, caller,
-      readAuthority: () => readReplicationAuthority(project, previous, verify) }, step.compact, step, error,
-      () => verifyWorkflowSnapshot(host, context, previous, signal), Boolean(claim));
+    return workflowStepRefusal({ host, context, project, history, readHistory, geometry: history, row: previous, caller,
+      readAuthority: () => readReplicationAuthority(project, previous, scope) }, step.compact, step, error,
+      () => verifyWorkflowSnapshot(project, previous, scope), Boolean(claim));
   }
 
+  if (modeReplay?.error) return preflight(modeReplay.error);
+  if (!claim && previous.run.runVersion !== step.version) throw workflowConflict(project);
   let dispatched: ReturnType<typeof dispatchWorkflowCommand>;
   try { dispatched = dispatchWorkflowCommand(step, previous.run, analysis); }
   catch (error) { return preflight(error); }
@@ -300,7 +393,7 @@ async function applyStep(host: PersistentWorkflowHost, context: BuildContext, ar
   const base = { opId: operation, expectedRunVersion: previous.run.runVersion, nodeId };
   const transition = { projectGeneration: project.generation, projectSize: project.summary.size, projectMode, caller };
   if (dispatched.kind === "project") {
-    return applyProjectMode(host, context, project, history, previous, step, base, transition, receiptId, digest, verify, mutation);
+    return applyProjectMode(host, context, project, history, previous, step, base, transition, receiptId, digest, scope);
   }
   if (!replication && projectMode === "strict_replication") {
     throw new Error("Switch the project to free mode before proceeding with a free workflow.");
@@ -315,14 +408,15 @@ async function applyStep(host: PersistentWorkflowHost, context: BuildContext, ar
   }
   const row: ExecutionRow = stale ? { ...previous, run: { ...previous.run, baseMarker: workflowMarker(history) } } : previous;
   const { earlyPlan, suffix } = workflowInteriorRouting(previous.run);
-  const authority = () => readReplicationAuthority(project, previous, verify);
-  const strictShell = () => requireCommittedReplicationShell(previous, project, history, authority);
+  const authority = () => readReplicationAuthority(project, previous, scope);
+  const strictShell = () => requireCommittedReplicationShell(previous, project, history, authority, signal, readHistory);
   assertImportedRestart(previous, nodeId, action, stale, analysis);
   const approvedShellMarker = await stepShellMarker({ row, step, interior, replication, earlyPlan, suffix,
     project, history, strictShell });
   const marker = "workflow-" + await workflowDigest([step.runId, step.opId, digest]);
   const execution = copyExecution(row, project.generation);
   const overlay = new SceneOverlay(history);
+  const failureBinding = bindWorkflowFailure(route, expectedClaim);
   const repairAuthority = action === "rerun" || dispatched.name === "reference" || previous.run.nodes[nodeId]?.staleGuideIds
     ? workflowRepairAuthority(history, workflowMarker(history), project.generation, context) : undefined;
   async function finish(from: ExecutionRow, prepared: PreparedStep, nextExecution: ReturnType<typeof copyExecution>,
@@ -336,6 +430,9 @@ async function applyStep(host: PersistentWorkflowHost, context: BuildContext, ar
       { ...transition, sceneMarker, restoredShellMarker, approvedShellMarker: prepared.approvedShellMarker ?? approvedShellMarker, domain, layoutApproval, replicationApproval, replicationRepairRule,
         repairAuthority, automaticApproval, reconcileLayout: stale && reconcileGuide, replicationReinspection: prepared.replicationReinspection,
         inspectionWaiver: prepared.inspectionWaiver, shellDecision: prepared.shellDecision }, from === row || from === previous ? analysis : undefined, effects);
+    if (from.run.preset !== next.run.preset || workflowUsesPlot(from.run.graph) !== workflowUsesPlot(next.run.graph)) {
+      throw new Error("Archive the active workflow before changing its mode.");
+    }
     if (command.graph) {
       assertEditedPlot(from.run.graph, next.run.graph, context, history);
       next.run.shellSource = newShellSource(next.run, history.workflowState());
@@ -343,6 +440,9 @@ async function applyStep(host: PersistentWorkflowHost, context: BuildContext, ar
     next.run = await invalidateReplicationState(from.run, next.run);
     nextExecution = { ...nextExecution, history: [...nextExecution.history], accepted: { ...nextExecution.accepted } };
     delete nextExecution.attempt;
+    const unitCandidates = captureWorkflowUnitCandidates(nextExecution.unitCandidates, next.run, command.artifact, context.unitScope);
+    if (unitCandidates) nextExecution.unitCandidates = unitCandidates;
+    else delete nextExecution.unitCandidates;
     for (const gate of Object.keys(nextExecution.accepted)) {
       if (next.run.nodes[gate]?.status !== "succeeded") delete nextExecution.accepted[gate];
     }
@@ -360,47 +460,50 @@ async function applyStep(host: PersistentWorkflowHost, context: BuildContext, ar
     }
     next.execution = nextExecution;
     const receipt = executionReceipt(receiptId, digest, next.run);
-    await recordWorkflowGuidance(next, receipt, from, command.nodeId, action === "rerun" ? effects.restartTarget : undefined);
-    const changedPreset = from.run.preset !== next.run.preset && (from.run.preset === "replication" || next.run.preset === "replication");
-    const mode = changedPreset ? next.run.preset === "replication" ? "strict_replication" : "free" : projectMode;
-    const modeChanged = mode !== projectMode;
-    nextExecution.generation += Number(modeChanged);
-    const { inputError } = prepared;
+    const failure = command.action === "fail" ? await failureBinding.capture(from) : undefined;
+    const activeScope = failure?.scope ?? scope;
+    await recordWorkflowGuidance(next, receipt, from, command.nodeId, action === "rerun" ? effects.restartTarget : undefined, activeScope);
+    const { inputError, storageFailure } = prepared;
     const finalHistory = patch ? overlay : history;
     const size = layoutApproval ? workflowApprovalSize(project, layoutApproval.size, layoutApproval.confirmExpansion) : project.summary.size;
     const generation = nextExecution.generation;
-    const finalProject = { ...project, generation, cursor: finalHistory.version, summary: { ...project.summary, workflowMode: mode, size } };
+    const finalProject = { ...project, generation, cursor: finalHistory.version, summary: { ...project.summary, size } };
     const result = await stepSnapshot(next, finalProject, finalHistory, {
-      step, origin: step.compact ? await getStartOrigin() : undefined, inputError,
-    }, from, automaticApproval);
-    if (changedPreset) {
-      const durable = await commitActiveWorkflowMode(project, from, next, mode, workflowAgentReceipt(receipt, result, mutation), verify);
-      if (modeChanged) await host.refresh(projectId);
-      return durable;
-    }
+      step, origin: step.compact ? await getStartOrigin() : undefined, inputError, storageFailure,
+    }, from, automaticApproval, activeScope);
 
     let change: ConfirmedSceneWrite | undefined;
+    const domainReceipt = workflowAgentReceipt(receipt, result, mutation);
+    const plot = plotBuildFor(from.run, nodeId);
+    const write = scope;
+    const scene = patch && workflowSceneAuthority({ host, context, route, overlay, plot });
+    checkProjectLiveScope(activeScope);
     const committed = await commitWorkflowExecution(host, context, project, from, next,
-      workflowAgentReceipt(receipt, result, mutation), patch, finalSignal, command.action === "fail",
-      write => { change = write; }, layoutApproval, plotBuildFor(from.run, nodeId));
+      domainReceipt, patch, finalSignal, Boolean(failure),
+      write => { change = write; }, layoutApproval, plot, { ...write, scene, failure });
     if (!committed) return replayFinalAfterConflict();
-    if (patch) await host.refresh(projectId, change);
+    checkProjectLiveScope(scope);
+    if (patch) {
+      if (!change || change.overlay !== overlay || change.patch !== patch) throw workflowConflict(project);
+      await host.refresh(projectId, change);
+    }
     return result;
   }
 
   function stepSnapshot(next: ExecutionRow, head: WorkflowProject, scene: SceneHistory | SceneOverlay,
-    projection: WorkflowWriteProjection, from = previous, approval?: PreparedStep["automaticApproval"]) {
+    projection: WorkflowWriteProjection, from: ExecutionRow, approval: PreparedStep["automaticApproval"], activeScope: ProjectLiveScope) {
     const contextAtHead = withBuildContext(workflowWriteContext(context, head.generation),
       { size: head.summary.size, projectBounds: buildProjectBounds(head.summary.size) });
     let authority: ReturnType<typeof readReplicationAuthority> | undefined;
-    const readAuthority = () => authority ??= readReplicationAuthority(project, from, verify)
+    const readAuthority = () => authority ??= readReplicationAuthority(project, from, activeScope)
       .then(value => ({ ...value, run: next.run, mode: head.summary.workflowMode ?? "free", size: head.summary.size }));
     return workflowWriteSnapshot({ host, context: contextAtHead, project: head, history: scene, geometry: scene, row: next,
-      caller, readAuthority, approval }, step.compact, { ...projection, receipt: mutation?.operation.receipt });
+      caller, readAuthority, readHistory: workflowHistoryRead(project, activeScope), approval }, step.compact,
+    { ...projection, receipt: mutation?.operation.receipt });
   }
 
   const env: WorkflowStepContext = { host, context, history, overlay, project, previous, row, analysis, step, base,
-    execution, marker, signal, currentAttempt, replication, interior, stale, suffix, authority, repairAuthority, strictShell, finish,
+    execution, marker, signal, readHistory, currentAttempt, replication, interior, stale, suffix, authority, repairAuthority, strictShell, finish,
     preflight, abortAttempt: id => running.get(operationKey(projectId, id))?.abort.abort(new Error("Workflow attempt was superseded.")) };
   async function dispatchStep(dispatch: Exclude<typeof dispatched, { kind: "project" }>) {
     if (dispatch.kind === "shell") return applyShellDecision(env, dispatch.name);
@@ -409,8 +512,9 @@ async function applyStep(host: PersistentWorkflowHost, context: BuildContext, ar
     const stageBase = { ...base, nodeId };
     switch (dispatch.name) {
       case "execute":
-        if (step.compact && resume) await getStartOrigin();
-        return applyExecute({ ...env, approvedShellMarker, transition, operation, digest, startId, resume: !!resume, verify,
+        if (step.compact && claim) await getStartOrigin();
+        return applyExecute({ ...env, approvedShellMarker, transition, operation, digest, startId, resume: !!claim, verify, scope,
+          readClaim: failureBinding.readClaim,
           replayFinal, replayFinalAfterConflict, ...(step.compact && { getStartOrigin }) }, stage, stageBase);
       case "configure":
         return applyConfigure(env, stage, stageBase);
@@ -468,16 +572,17 @@ async function stepShellMarker({ row, step, interior, replication, earlyPlan, su
   return shell?.marker;
 }
 
-async function getView(host: WorkflowHost, context: BuildContext, args: Record<string, unknown>, signal?: AbortSignal) {
+async function getView(host: WorkflowHost, context: BuildContext, args: Record<string, unknown>, scope: ProjectLiveScope) {
+  const { signal } = scope;
   fields(args, ["runId", "candidateId", "viewId"]);
   const runId = string(args.runId, "runId"), candidateId = string(args.candidateId, "candidateId"), viewId = string(args.viewId, "viewId");
   const storage = libraryStorage(), projectId = context.projectId;
   const id = workflowViewKey(projectId, runId, candidateId, viewId);
   async function readView() {
-    const saved = await readWorkflowExecutionState(projectId, undefined, id);
-    const project = loadWorkflowProject(saved, projectId), history = await activeHistory(project, context);
+    const saved = await readWorkflowExecutionState(projectId, scope, undefined, id);
+    const project = loadWorkflowProject(saved, projectId), history = await activeHistory(project, context, scope);
     const row: ExecutionRow | undefined = saved.run;
-    verifyWorkflowHost(host, context, signal);
+    checkProjectLiveScope(scope);
     if (!isCurrentReadRun(row, project, history) || row.run.runId !== runId) throw workflowConflict();
     const marker = workflowMarker(history);
     for (const review of workflowReviews(row)) {
@@ -486,27 +591,33 @@ async function getView(host: WorkflowHost, context: BuildContext, args: Record<s
       const index = report.views.findIndex(view => view.viewId === viewId);
       if (index < 0 || index >= workflowViewLimit) continue;
       const view = report.views[index];
-      const position = workflowViewPosition(row, gate, review, history, project.generation, marker);
+      const readHistory = workflowHistoryRead(project, scope);
+      const projected = await projectWorkflowReviewHistory(row, history, project.generation, readHistory, gate);
+      const position = workflowViewPosition(row, gate, review, projected, project.generation, marker);
       if (position === undefined) break;
-      return { view, candidate, history, position, version: row.run.runVersion, pending: !approval, image: saved.view?.image };
+      return { view, candidate, history, readHistory, position, version: row.run.runVersion, pending: !approval, image: saved.view?.image };
     }
     throw new Error("The candidate view is unavailable or stale.");
   }
   const saved = await readView();
   let image = saved.image;
   if (!image) {
-    const overlay = new SceneOverlay(saved.history);
-    overlay.stageMove(saved.position);
-    const blocks = overlay.blocks();
-    image = await host.render(saved.view, saved.pending ? materializeWorkflowBlocks(blocks, saved.candidate.changes) : blocks, signal);
-    verifyWorkflowHost(host, context, signal);
+    const { query } = await readWorkflowHistoryScene(saved.readHistory, saved.history, saved.position);
+    checkProjectLiveScope(scope);
+    const budget = sceneToolBudget("workflow.view", { signal });
+    const blocks = saved.pending
+      ? materializeWorkflowBlocks(readToolBase(query, saved.candidate.changes, budget), saved.candidate.changes)
+      : readForTool(query, null, budget);
+    image = await host.render(saved.view, blocks, signal);
+    checkProjectLiveScope(scope);
     if (storableWorkflowImage(image)) await storage.saveWorkflowView({
       id, projectId, image, generation: context.revision, runVersion: saved.version,
-    });
+    }, scope);
     const current = await readView();
     if (current.version !== saved.version || current.pending !== saved.pending) throw workflowConflict();
     image = current.image ?? image;
   }
+  checkProjectLiveScope(scope);
   return { candidateId, viewId, view: saved.view, image, revision: context.revision, contextRevision: context.contextRevision };
 }
 
@@ -525,17 +636,18 @@ function assertWorkflowReadIdentity(args: Record<string, unknown>, project: Work
 
 /** The shared runtime entry point for the board, the built-in provider, and the opt-in MCP tools. */
 export async function executeWorkflowTool(host: WorkflowServiceHost, name: WorkflowToolName, args: Record<string, unknown>,
-  caller: WorkflowCaller, signal?: AbortSignal, owner?: string, mutation?: WorkflowAgentMutation, windowId?: string): Promise<Record<string, unknown>> {
+  caller: WorkflowCaller, signal?: AbortSignal, owner?: string, mutation?: WorkflowAgentMutation, windowId?: string,
+  route?: WorkflowServiceRoute): Promise<Record<string, unknown>> {
   if (!isWorkflowCaller(caller)) throw new Error("Unknown workflow caller.");
   const context = host.read();
   verifyWorkflowHost(host, context, signal);
-  args = record(structuredClone(args), "Workflow arguments");
+  args = freezeHistoryValue(record(structuredClone(args), "Workflow arguments"));
   if (name === "workflow.get") {
     fields(args, ["layout", "review", "assessment", "protocolPage", "projectionNodeId", "compact", "runId"]);
     if (Object.keys(args).length > 1) throw new Error("Choose one workflow page to read.");
     const compact = readCompact(args);
-    if (Object.hasOwn(args, "assessment")) return assessWorkflowScene(host, context, args.assessment, signal);
-    const { project, row, history, geometry, authority: loadAuthority, verifyReview } = await workflowReadSource(host, context, signal);
+    if (Object.hasOwn(args, "assessment")) return assessWorkflowScene(host, context, args.assessment, signal, route);
+    const { project, row, history, readHistory, geometry, authority: loadAuthority, verifyReview } = await workflowReadSource(host, context, signal);
     verifyWorkflowHost(host, context, signal);
     assertWorkflowReadIdentity(args, project, row);
     if (args.layout !== undefined) return { ...workflowLayoutPage(row, args.layout),
@@ -544,7 +656,7 @@ export async function executeWorkflowTool(host: WorkflowServiceHost, name: Workf
       if (!isCurrentReadRun(row, project, history)) throw workflowConflict(project);
       const gate = row.run.preset === "replication" && workflowShellReview(row.run);
       if (gate && ["awaiting_review", "succeeded"].includes(row.run.nodes[gate].status)) {
-        verifyReplicationReviewCandidate(row, project, history);
+        verifyReplicationReviewCandidate(row, project, await projectWorkflowReviewHistory(row, history, project.generation, readHistory, gate));
       }
       const authority = await loadAuthority(row);
       const review = record(args.review, "Replication review query");
@@ -558,54 +670,105 @@ export async function executeWorkflowTool(host: WorkflowServiceHost, name: Workf
       throw new Error("The workflow protocol page has expired. Read the current run.");
     }
     const projectionNodeId = Object.hasOwn(args, "projectionNodeId") ? workflowProjectionNode(args.projectionNodeId) : page?.projectionNodeId;
-    if (page) return workflowProtocolPage(await summarizeCurrentWorkflow(host, row, context, history,
-      context.revision, projectionNodeId), page);
+    if (page) {
+      const projected = await projectWorkflowReviewHistory(row, history, project.generation, readHistory);
+      return workflowProtocolPage(await summarizeCurrentWorkflow(host, row, context, projected, context.revision, projectionNodeId), page);
+    }
     if (!row || row.archived) return compact ? workflowCompactDto(project.id, project.generation, context.contextRevision, "ready", null) :
       summarizeCurrentWorkflow(host, row, context, history);
     let pending: ReturnType<typeof loadAuthority> | undefined;
     const readAuthority = () => pending ??= loadAuthority(row);
-    const snapshot = { host, row, context, project, history, caller, readAuthority, geometry };
+    const snapshot = { host, row, context, project, history, caller, readAuthority, readHistory, geometry };
     const result = compact ? await readCompactWorkflowSnapshot(snapshot) : await readWorkflowSnapshot(snapshot, projectionNodeId);
     verifyWorkflowHost(host, context, signal);
     return result;
   }
-  if (name === "workflow.create") return createRun(host, context, args, caller, signal, mutation);
-  if (name === "workflow.attach_reference") return attachReplicationReference(host, context, args, signal, mutation?.operation);
   if (name === "workflow.view") {
-    if (!Object.hasOwn(args, "stage")) return getView(host, context, args, signal);
-    const saved = await readWorkflowExecutionState(context.projectId);
-    const project = loadWorkflowProject(saved, context.projectId), history = await activeHistory(project, context);
+    const scope = route?.scope ?? workflowReadScope(host, context, signal);
+    if (!Object.hasOwn(args, "stage")) return getView(host, context, args, scope);
+    const saved = await readWorkflowExecutionState(context.projectId, scope);
+    const project = loadWorkflowProject(saved, context.projectId), history = await activeHistory(project, context, scope);
     const row: ExecutionRow | undefined = saved.run;
     if (!isCurrentReadRun(row, project, history) || row.run.runId !== args.runId || row.run.preset !== "replication") {
       throw workflowConflict(project);
     }
-    const authority = await readReplicationAuthority(project, row, () => verifyWorkflowHost(host, context, signal));
-    const result = await replicationToolView(args, authority, row, project, history, host, signal);
-    await verifyWorkflowSnapshot(host, context, row, signal);
+    const authority = await readReplicationAuthority(project, row, scope);
+    const result = await replicationToolView(args, authority, row, project, history, host, workflowHistoryRead(project, scope), scope.signal);
+    await verifyWorkflowSnapshot(project, row, scope);
     return { ...result, runId: row.run.runId, runVersion: row.run.runVersion,
       ...(Object.hasOwn(args, "packetId") && { packetId: args.packetId }),
       revision: context.revision, contextRevision: context.contextRevision };
   }
-  if (name !== "workflow.step") throw new Error("Unknown workflow tool.");
+  if (name !== "workflow.create" && name !== "workflow.attach_reference" && name !== "workflow.step") throw new Error("Unknown workflow tool.");
+  const bound = requireWorkflowRoute(route, context);
+  // The mode command validates its own human gate before a final receipt lookup.
+  const actor = name === "workflow.step" && caller === "user" && mutation && (args.input as { operation?: unknown })?.operation === "mode"
+    ? { caller, windowId } : await workflowServiceActor(caller, name, context.projectId, owner, windowId, bound.scope, mutation);
+  if (actor.agent && name !== "workflow.create" && args.opId !== actor.agent.operationId) throw workflowConflict();
+  const result = await runWorkflowMutation(host, context, { name, args, kind: "tool" }, bound, actor, owner, mutation);
+  signal?.throwIfAborted();
+  actor.authority?.verify();
+  return result;
+}
+
+async function runWorkflowMutation(host: WorkflowServiceHost, context: BuildContext, action: WorkflowToolAction,
+  route: WorkflowServiceRoute, actor: WorkflowServiceActor, owner?: string, mutation?: WorkflowAgentMutation) {
+  const { name, args } = action, { caller } = actor;
+  if (name === "workflow.create") return createRun(host, context, action, actor, route, mutation);
+  if (name === "workflow.attach_reference") {
+    const scope = bindWorkflowToolScope(route, actor);
+    const agent = actor.agent && mutation && { binding: actor.agent, operation: mutation.operation, contextRevision: context.contextRevision };
+    return attachReplicationReference(host, context, args, scope, route.scene.head, agent);
+  }
+  return runWorkflowStep(host, context, action, route, actor, owner, mutation).catch(error => {
+    if (!(error instanceof WorkflowStorageError)) throw error;
+    checkProjectLiveScope(route.scope);
+    return workflowStorageRefusal(error.failure);
+  });
+}
+
+async function runWorkflowStep(host: WorkflowServiceHost, context: BuildContext, action: WorkflowToolAction,
+  route: WorkflowServiceRoute, actor: WorkflowServiceActor, owner?: string, mutation?: WorkflowAgentMutation): Promise<Record<string, unknown>> {
+  const { args } = action, { caller, windowId } = actor;
   const step = readWorkflowStep(args, caller, owner, windowId);
   if (args.expectedProjectId !== context.projectId) throw workflowConflict();
   const [operation, digest] = await Promise.all([workflowDigest(step.opId), workflowStepDigest(caller, owner, args, step.input)]);
+  const binding = Object.freeze({ ...action, operation, digest });
+  const { signal } = route.scope;
+  checkProjectLiveScope(route.scope);
   const key = operationKey(context.projectId, operation);
   const existing = checkedWorkflowReceipt(running.get(key), digest);
   if (existing) {
-    const result = await existing.promise;
-    signal?.throwIfAborted();
-    return result;
+    await existing.promise.catch(() => undefined);
+    route.scope.signal.throwIfAborted();
   }
   const abort = new AbortController();
-  const combined = signal ? AbortSignal.any([signal, abort.signal]) : abort.signal;
-  const invoke = () => isNextGateStep(step)
-    ? executeReplicationUntilGate(host, context, args, step, operation, digest, combined,
-      child => executeWorkflowTool(host, "workflow.step", child, caller, combined, owner, undefined, windowId), mutation)
-    : applyStep(host, context, args, step, operation, digest, combined, mutation);
+  const combined = AbortSignal.any([signal, abort.signal]);
+  const invoke = () => {
+    if (!isNextGateStep(step)) return applyStep(host, context, step, { route, actor, action: binding, mutation, signal: combined });
+    const scope = bindWorkflowToolScope(route, actor, combined);
+    return executeReplicationUntilGate(host, context, args, step, operation, digest, scope, child => {
+      checkProjectLiveScope(scope);
+      const childArgs = freezeHistoryValue(structuredClone(child));
+      verifyChildArguments(args, step, operation, childArgs);
+      const childRoute = Object.freeze({ ...route, scope });
+      return runWorkflowStep(host, context, { kind: "tool", name: "workflow.step", args: childArgs }, childRoute,
+        { ...actor, agent: undefined }, owner);
+    }, mutation);
+  };
   const locks = typeof navigator === "undefined" ? undefined : navigator.locks;
   const promise = (async () => locks ? await locks.request("voxel-workflow:" + key, { signal: combined }, invoke) : await invoke())();
   running.set(key, { digest, abort, promise });
   try { return await promise; }
-  finally { running.delete(key); }
+  finally { if (running.get(key)?.promise === promise) running.delete(key); }
+}
+
+function verifyChildArguments(args: Readonly<Record<string, unknown>>, parent: RequestedStep, operation: string,
+  child: Readonly<Record<string, unknown>>) {
+  const nodeId = child.nodeId;
+  if (!isWorkflowInstance(nodeId) || child.action !== "execute" || child.opId !== "next-gate:" + operation + ":" + nodeId ||
+      child.runId !== parent.runId || integer(child.expectedRunVersion, "expectedRunVersion") <= parent.version ||
+      guards.some(key => child[key] !== args[key])) throw workflowConflict();
+  const inputs = parent.input.inputs === undefined ? {} : record(parent.input.inputs, "Next gate inputs");
+  if (!sameWorkflowValue(child.input, Object.hasOwn(inputs, nodeId) ? inputs[nodeId] : {})) throw workflowConflict();
 }

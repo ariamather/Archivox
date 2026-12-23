@@ -5,17 +5,21 @@ import { boxSpan, containsBox, isWorkflowObject } from "../../../packages/core/s
 import type { BuildBlockCatalog } from "../../../packages/agent-tools/src/build-operations.ts";
 import { readPosition } from "../../../packages/agent-tools/src/index.ts";
 import { readQueryRegion } from "./sceneReadRegion.ts";
-import type { SceneBlock, ScenePart, SceneQueryHandle } from "../../../packages/core/src/index.ts";
+import { clipBoundsFromBox, type SceneBlock, type ScenePart, type SceneQueryHandle } from "../../../packages/core/src/index.ts";
 import type { BuildRequest, BuildRequestSummary } from "./buildRequests.ts";
 import type { structureViewData } from "./agentStructure.ts";
 import { buildAxes, buildPositionKey, buildVolume, containsBuildPosition, type BuildPosition, type BuildSelection, type BuildVolume } from "@voxel/workflow-kernel/buildInspection";
 import type { Size } from "./scene.ts";
+import { preflightSceneTool, preflightSceneVisits, preflightToolRows, sceneToolBudget, SceneToolCapacityError } from "./sceneToolRead.ts";
+import type { ApertureCandidate, UnitVersion } from "../../../packages/agent-tools/src/unit-binding.ts";
+import type { Box, XYZ } from "../../../packages/masterplan/src/manifest.ts";
 
-interface BuildScope {
+export interface BuildScope {
   contextRevision: number;
   reference: BuildSelection | null;
   writeRange: BuildVolume | null;
   writeMask?: ReadonlySet<string>;
+  unitScope?: UnitVersion & { inputs?: import("../../../packages/masterplan/src/siteView.ts").UnitBinding["inputs"]; origin: XYZ; halo: Box[]; apertureCandidates: ApertureCandidate[]; maskLimited: boolean };
 }
 
 export interface BuildContext extends BuildScope {
@@ -52,7 +56,7 @@ export type BuildContextReadTool = "scene_state" | "scene_context" | "inbox.mark
 export type BuildScopeChange = { target: "reference" | "write"; selection: BuildSelection | null };
 
 export const displayedBuildRequests = 16;
-export const emptyBuildScope: BuildScope = { contextRevision: 0, reference: null, writeRange: null };
+export const emptyBuildScope: BuildScope = { contextRevision: 0, reference: null, writeRange: null, unitScope: undefined };
 
 function comparePositions(a: BuildPosition, b: BuildPosition) {
   return a.x - b.x || a.y - b.y || a.z - b.z;
@@ -174,6 +178,11 @@ export function withBuildContext<T extends BuildContext, U extends object>(conte
 }
 
 const stateGeometry = memoizeQuerySample((source: ReadGeometry) => {
+  const budget = sceneToolBudget("scene_state");
+  const { query } = source;
+  const blocks = query ? undefined : source.blocks!;
+  if (query) preflightSceneTool(query, null, budget);
+  else preflightToolRows(blocks!, budget);
   const materialLimit = 64;
   const counts = new Map<string, number>();
   let bounds: BuildVolume | undefined;
@@ -187,7 +196,7 @@ const stateGeometry = memoizeQuerySample((source: ReadGeometry) => {
       counts.set(block.state, count + 1);
     } else materialsTruncated = true;
   };
-  visitGeometry(source, inspect);
+  visitGeometry({ query, blocks }, inspect);
   return { blockCount, bounds: buildWireBox(bounds), materialsTruncated,
     materials: Array.from(counts, ([id, count]) => ({ id, count })) };
 });
@@ -200,6 +209,7 @@ function readState(context: BuildContext) {
   return {
     projectId, name: title.slice(0, 512), revision, contextRevision, storageRevision: revision,
     size: { x: size.width, y: size.height, z: size.length }, blockCount, bounds, capacity, materials, view,
+    ...(context.unitScope && { unitScope: context.unitScope }),
     history: { cursor: timeline.position, length: timeline.latestPosition },
     parts: parts?.slice(0, partLimit).map(part => ({ name: part.name.slice(0, 256), bounds: buildWireBox(part) })),
     ...(pendingRequestTotal === undefined ? {} : { pendingRequests: pendingRequestTotal }),
@@ -247,6 +257,9 @@ function readRegion(context: BuildContext, args: Record<string, unknown>) {
     return error("region_outside_project", "The region must be inside the current project bounds.");
   }
   const { offset, limit } = pageOptions(args);
+  const budget = sceneToolBudget("scene_box", { entities: false });
+  if (query) preflightSceneVisits(query, clipBoundsFromBox(box), budget);
+  else preflightToolRows(context.blocks, budget);
   const { selected, total } = query ? readQueryRegion(query, box, offset, limit) : arrayRegion(context.blocks, box, offset, limit);
   const { rows } = takePage(regionRows(selected), offset, limit);
   const end = offset + rows.length;
@@ -281,6 +294,7 @@ export function readBuildContextTool(name: BuildContextReadTool, args: Record<st
       const recorded = (context.requests?.filter(item => item.projectId === projectId) ?? []).slice(-displayedBuildRequests);
       const selected = writeRange ?? context.sharedSelection;
       const state = { projectId, revision, contextRevision, selection: buildWireBox(selected), restricted: writeRange !== null,
+        ...(context.unitScope && { unitScope: context.unitScope }),
         ...(context.live === undefined ? {} : { live: context.live, finished: context.finished }),
         requests: recorded.map(requestSummary), voxelStudio: {
           restrictionCells: writeMask?.size ?? (writeRange ? volume(writeRange) : 0),
@@ -320,6 +334,7 @@ export function readBuildContextTool(name: BuildContextReadTool, args: Record<st
     const page = { requestId: typeof requestId === "string" ? requestId : null, format, cells: maskCells, total, offset, nextOffset };
     return format === "boxes" ? { ...page, boxes: rows } : { ...page, items: rows };
   } catch (failure) {
+    if (failure instanceof SceneToolCapacityError) return error(failure.code, failure.message);
     return error("invalid_read", failure instanceof Error ? failure.message : "The build could not be read.");
   }
 }

@@ -2,7 +2,7 @@ import { isNonBlankText, mapPosition } from "../../core/src/workflowGeometry.ts"
 import { integerInRange } from "./workflowNumbers.ts";
 import type { Position, SceneBlock } from "../../core/src/index.ts";
 import { comparableBuildState, type BuildBlockCatalog } from "../../agent-tools/src/build-operations.ts";
-import { AIR } from "../../schematic/src/exchange-common.ts";
+import { AIR } from "@voxel-studio/schematic/nbt";
 import { buildAxes, buildPositionKey, containsBuildPosition, type BuildVolume } from "./buildInspection.ts";
 import type { WorkflowSize as Size } from "../../core/src/workflow.ts";
 
@@ -64,7 +64,6 @@ export interface ProgramDelta {
   writes: number;
   cleared?: boolean;
   cells?: number;
-  extent?: Position;
 }
 
 export function validateProgramSource(code: string, seed: number, lengthError: string) {
@@ -98,8 +97,15 @@ export function extendWireBox(box: WireBox, position: Position, high = position)
   }
 }
 
-export function assertProgramWrite(scope: ProgramScope, position: Position) {
-  if (!validBuildPosition(position) ||
+const plotLimit = mapPosition(() => programLimits.maxPlotAxis - 1);
+
+/** Ordinary plots retain their existing axes, even where an imported axis cannot grow further. */
+export function programWriteLimit({ expandable, projectBounds }: Pick<ProgramScope, "expandable" | "projectBounds">): Position {
+  return expandable ? mapPosition(axis => Math.max(projectBounds.max[axis], plotLimit[axis])) : projectBounds.max;
+}
+
+export function assertProgramWrite(scope: ProgramScope, position: Position, limit?: Position) {
+  if (!validBuildPosition(position, limit) ||
       !scope.expandable && !containsBuildPosition(scope.projectBounds, position)) {
     throw new RangeError(`Position (${position.x},${position.y},${position.z}) must stay inside the project's build bounds.`);
   }
@@ -109,8 +115,8 @@ export function assertProgramWrite(scope: ProgramScope, position: Position) {
   }
 }
 
-export function validBuildPosition(position: Position) {
-  return buildAxes.every(axis => integerInRange(position[axis], 0, programLimits.maxPlotAxis - 1));
+export function validBuildPosition(position: Position, limit = plotLimit) {
+  return buildAxes.every(axis => integerInRange(position[axis], 0, limit[axis]));
 }
 
 /** Computes and checks the closed upper corner of an expanded project. */
@@ -120,10 +126,6 @@ export function expandedProgramExtent(max: Position, position: Position): Positi
     throw new RangeError("The expanded project exceeds the supported build volume.");
   }
   return next;
-}
-
-export function includeProgramExtent(extent: Position, position: Position) {
-  for (const axis of buildAxes) extent[axis] = Math.max(extent[axis], position[axis]);
 }
 
 export function programBlockMap(blocks: readonly SceneBlock[]) {

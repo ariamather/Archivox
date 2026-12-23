@@ -6,6 +6,7 @@ import {
   type BlueprintExportOptions, type BlueprintExportResult, type Vector,
 } from "./exchange-common.ts";
 import type { SchematicDocument } from "./index.ts";
+import type { Loss } from "./preflight.ts";
 import { javaBlockState } from "./java-catalog.ts";
 
 const FORMAT = "genmcp-build";
@@ -147,7 +148,7 @@ export function encodeGenMc(
   const translated = new Map<string, string | undefined>();
   const omitted = new Map<string, number>();
   const unknown = new Map<string, number>();
-  const warnings = crossFormatWarnings(document);
+  const conversionWarnings = crossFormatWarnings(document);
   let entities = 0;
   for (const block of blocks) {
     if (block.entity !== undefined) entities++;
@@ -163,18 +164,20 @@ export function encodeGenMc(
     } else if (state === undefined) countState(omitted, block.state);
     else if (state !== "air") out.push([block.x, block.y, block.z, state]);
   }
-  if (entities) warnings.push(`genMC JSON 未导出 ${entities} 个方块实体的附属数据。`);
-  if (omitted.size) warnings.push(`已省略 genMC 当前方块表中的未知状态。 ${summarizeStates(omitted)}。`);
+  if (entities) conversionWarnings.push(`genMC JSON 未导出 ${entities} 个方块实体的附属数据。`);
+  if (omitted.size) conversionWarnings.push(`已省略 genMC 当前方块表中的未知状态。 ${summarizeStates(omitted)}。`);
+  const losses: Loss[] = conversionWarnings.map(message => ({ kind: "conversion", count: 1, samples: [message] }));
+  const warnings = [...conversionWarnings];
   if (unknown.size) warnings.push(`保留了 genMC 当前方块表之外的状态。 ${summarizeStates(unknown)}。`);
   if (document.offset.some((n) => n)) warnings.push("genMC 使用局部坐标，未记录源蓝图偏移。");
   if (padded.some((n, axis) => n !== dimensions[axis])) warnings.push("genMC 要求每轴至少 8 格，已在尺寸不足的一端补空格。");
 
   const names = new Set<string>();
   const recipeParts = [];
-  let skippedParts = 0;
+  const skippedParts: string[] = [];
   for (const part of document.parts ?? []) {
     if (recipeParts.length >= MAX_PARTS) {
-      skippedParts++;
+      skippedParts.push(part.name);
       continue;
     }
     try {
@@ -192,11 +195,15 @@ export function encodeGenMc(
       names.add(name);
       recipeParts.push({ name, bounds: { from: toObject(min), to: toObject(max) }, writes });
     } catch {
-      skippedParts++;
+      skippedParts.push(part.name);
     }
   }
-  if (skippedParts) warnings.push(`有 ${skippedParts} 个部件不能转换为 genMC 的路径和有方块的边界。`);
+  if (skippedParts.length) {
+    losses.push({ kind: "parts", count: skippedParts.length, samples: skippedParts });
+    warnings.push(`有 ${skippedParts.length} 个部件不能转换为 genMC 的路径和有方块的边界。`);
+  }
   return {
+    losses,
     bytes: checkExchangeBytes(new TextEncoder().encode(JSON.stringify({
       format: FORMAT,
       version: 1,

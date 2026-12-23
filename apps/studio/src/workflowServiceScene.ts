@@ -11,22 +11,26 @@ import { runInspectionVerdict, validateWorkflowDelivery, workflowArtifactForNode
 import { workflowReviewDelivery } from "../../../packages/core/src/workflowRunArtifacts.ts";
 import { mergeWorkflowBuildGuides } from "./workflowBuildScope.ts";
 import { sameWorkflowValue } from "../../../packages/core/src/workflowScene.ts";
-import { AIR } from "../../../packages/schematic/src/exchange-common.ts";
 import { assertWorkflowWrite } from "@voxel/workflow-kernel/agentProgramsV2Model";
 import { withBuildContext, type BuildContext } from "./buildContext.ts";
 import { fields, planGuideState, verifyConstructionScope, verifyGuideScope, verifyOwnershipScope } from "./workflowArtifacts.ts";
 import { verifyTemplateEntityChanges } from "@voxel/workflow-kernel/workflowTemplateEntities";
 import { finalizeShellConflict } from "./workflowCandidateBatch.ts";
-import { WorkflowInputError, workflowInputErrorDetails, type WorkflowStepError, type WorkflowCaller, type WorkflowHost } from "./workflowEndpoint.ts";
+import { WorkflowInputError, workflowInputErrorDetails, type WorkflowStepError, type WorkflowStorageFailure, type WorkflowCaller, type WorkflowHost } from "./workflowEndpoint.ts";
 import { workflowNodeContract } from "./workflowNodeContract.ts";
 import { activePalette, prepareWorkflowLayoutApproval } from "./workflowExecution.ts";
-import { type ExecutionRow, type WorkflowLayoutWrite } from "./workflowExecutionStorage.ts";
+import type { ExecutionRow } from "./workflowExecutionStorage.ts";
+import type { WorkflowLayoutWrite } from "./projectStore/workflowWrites.ts";
 import type { WorkflowStep } from "./workflowCommandDispatcher.ts";
 import { workflowCandidateSource, workflowInputSource, workflowIsInterior, workflowRunConfig } from "./workflowRunGraph.ts";
 import { workflowInspectionResourceFingerprint } from "./workflowInspectionWorker.ts";
 import { createWorkflowPlot } from "../../../packages/core/src/workflowPlanning.ts";
+import { matchesWorkflowUnitCandidate } from "./workflowUnitCandidates.ts";
 import { assertFreePlotScope } from "./workflowFreePlot.ts";
 import { workflowAutomaticActor, type WorkflowAutomaticApproval } from "./workflowApprovalAuthority.ts";
+import { captureToolScene, preflightToolRows, sceneToolBudget, SceneToolMeter } from "./sceneToolRead.ts";
+import type { WorkflowHistoryRead } from "./workflowHistoryRead.ts";
+import { readWorkflowRollback } from "./workflowHistoryRollback.ts";
 
 export type StageStep = WorkflowStep & { nodeId: WorkflowNodeId };
 
@@ -55,6 +59,7 @@ export type PreparedStep = {
   approvedShellMarker?: string;
   command: WorkflowRunCommand;
   inputError?: WorkflowStepError;
+  storageFailure?: WorkflowStorageFailure;
   patch?: ScenePatch;
   rollbackStart?: number;
   acceptance?: { nodeId: WorkflowCommitNode; candidateId: string };
@@ -113,6 +118,9 @@ export async function currentInspection(host: WorkflowHost, context: BuildContex
   nodeId: WorkflowCommitNode, candidateId: unknown, requireResourceBinding = false) {
   const { run } = row;
   const { report, candidate } = pendingInspection(run, nodeId, context.revision);
+  if (!matchesWorkflowUnitCandidate(row.execution?.unitCandidates, candidate.candidateId, context.unitScope)) {
+    throw new Error("The focused Unit changed after construction. Rerun the build before approval.");
+  }
   const producer = workflowCandidateSource(run, nodeId);
   if (candidate.nodeId !== producer || candidateId !== undefined && candidateId !== candidate.candidateId) {
     throw new Error("The candidate or saved inspection has expired.");
@@ -127,8 +135,17 @@ export async function currentInspection(host: WorkflowHost, context: BuildContex
   if ((requireResourceBinding || fingerprint !== undefined) && !await inspectionResourcesMatch(host, context, row, nodeId, candidate, report)) {
     throw new Error("The inspection resources have changed. Rerun inspection before approving this candidate.");
   }
+  preflightReviewCells(candidate, overlay, context);
   await verifyInspectionShell(candidate, overlay, scope, phase);
   return { report, candidate, scope };
+}
+
+function preflightReviewCells(candidate: WorkflowCandidate, overlay: SceneOverlay, context: BuildContext) {
+  const query = captureToolScene(overlay, context.projectId, context.revision);
+  const budget = sceneToolBudget("workflow approval");
+  const meter = new SceneToolMeter(budget);
+  preflightToolRows(candidate.changes, budget, meter);
+  for (const change of candidate.changes) meter.point(query, change);
 }
 
 async function verifyInspectionShell(candidate: WorkflowCandidate, overlay: SceneOverlay,
@@ -243,8 +260,8 @@ function approvalScene(scene: WorkflowSceneState, candidate: WorkflowCandidate, 
   return state;
 }
 
-export function rollbackScene(context: BuildContext, history: SceneHistory, overlay: SceneOverlay, row: ExecutionRow, node: WorkflowNodeId, marker: string,
-  caller: WorkflowCaller) {
+export async function rollbackScene(context: BuildContext, history: SceneHistory, overlay: SceneOverlay, row: ExecutionRow, node: WorkflowNodeId,
+  marker: string, caller: WorkflowCaller, readHistory: WorkflowHistoryRead, verify?: () => void, signal?: AbortSignal) {
   const journal: WorkflowHistoryEntry[] = row.execution?.history ?? [];
   const targets = workflowRollbackNodes(row.run, node);
   if (!row.sceneNodes?.some(sceneNode => targets.has(sceneNode))) return {};
@@ -259,19 +276,19 @@ export function rollbackScene(context: BuildContext, history: SceneHistory, over
   const affected = startIndex >= 0 ? journal.slice(startIndex) : [];
   const start = affected[0]?.position;
   if (start === undefined || affected.length !== history.version - start + 1 ||
-      affected.some(({ marker, position, nodeId, reverted }, offset) => position !== start + offset ||
-        history.entryMeta(position)?.marker !== marker || !reverted && !targets.has(nodeId))) {
+      affected.some(({ position, nodeId, reverted }, offset) => position !== start + offset || !reverted && !targets.has(nodeId))) {
     throw new Error("Workflow rollback would cross a user edit or another history branch.");
   }
-  const before = new SceneOverlay(history);
-  const move = before.stageMove(start - 1)!;
-  const target = before.workflowState(), current = history.workflowState();
+  const { workflow: target, differences } = await readWorkflowRollback(readHistory, history, affected);
+  verify?.();
+  const current = history.workflowState();
   verifyGuideScope(context, current, target);
   verifyOwnershipScope(context, current.ownership, target.ownership);
-  const differences = move.cells.map(({ position }) => {
-    assertWorkflowWrite({ ...context, expandable: false }, position);
-    return before.blockAt(position) ?? { ...position, state: AIR };
-  });
+  const write = withBuildContext(context, { expandable: false });
+  for (const position of differences) {
+    signal?.throwIfAborted();
+    assertWorkflowWrite(write, position);
+  }
   const patch = stageWorkflowScene(overlay, context, node, marker, target, differences, author(caller), "Workflow rollback " + node, true);
   return { patch, rollbackStart: start };
 }

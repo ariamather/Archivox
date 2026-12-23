@@ -1,30 +1,26 @@
-import type { PortableProject, ReferenceAsset } from "../../../packages/project-file/src/index.ts";
-import { admitImportedProject, portableAssetVersions } from "./projectPersistenceAdmission.ts";
-import { loadProjectBundle, type Asset } from "./storage.ts";
-import type { ProjectHead } from "./projectPersistenceProtocol.ts";
+import { sessionUserWrite } from "./projectStore/session.ts";
+import {
+  projectDocumentScope, refreshProjectDocumentVisibility, type ProjectLiveScope, checkProjectLiveScope,
+} from "./projectStore/scope.ts";
+import { projectHeadToken } from "./projectStore/records.ts";
+import { getProjectStorageOperations } from "./projectStore/binding.ts";
 import { ProjectConflictError } from "./projectWriteSet.ts";
 
-/** The bundle is the detached snapshot for the generation used by the write CAS. */
-async function admitAttachments(project: PortableProject) {
-  await admitImportedProject({ ...project, sourceRevision: project.sourceRevision + 1 });
+/** Scope a direct read to the current document and the UI action that selected it. */
+export async function projectAssetReadScope(projectId: string, route: ProjectLiveScope) {
+  const scope = projectDocumentScope(route);
+  await refreshProjectDocumentVisibility(scope, projectId);
+  checkProjectLiveScope(scope);
+  return scope;
 }
 
-export async function admitAssetVersion(project: PortableProject, asset: Asset) {
-  const start = project.assets.findIndex(entry => entry.lineageId === asset.id);
-  project.assets.splice(start < 0 ? project.assets.length : start, asset.versions.length - 1, ...portableAssetVersions(asset));
-  await admitAttachments(project);
-}
-
-/** A competing attachment may be the very operation whose receipt the caller can replay. */
-export async function referenceBundleAt(head: ProjectHead) {
-  try { return await loadProjectBundle(head.id, head.generation); }
-  catch (error) {
-    if (!(error instanceof ProjectConflictError)) throw error;
-  }
-}
-
-export async function admitReferenceAppend(project: PortableProject, asset: ReferenceAsset) {
-  const referenceAssets = [...(project.referenceAssets ?? []), asset];
-  await admitAttachments({ ...project, referenceAssets });
-  return referenceAssets;
+/** The caller retains its real session mutation lock through settlement and UI adoption. */
+export async function projectAssetWriteScope(id: string, generation: number, route: ProjectLiveScope, sourceId?: string) {
+  const scope = await projectAssetReadScope(id, route);
+  if (sourceId && sourceId !== id) await refreshProjectDocumentVisibility(scope, sourceId);
+  const { head, activeWorkflow } = await (await getProjectStorageOperations()).readFacts(id, scope);
+  checkProjectLiveScope(scope);
+  if (!head || head.generation !== generation) throw new ProjectConflictError(head && projectHeadToken(head));
+  return sessionUserWrite(scope, { projectId: id, opId: crypto.randomUUID(), origin: "user",
+    expected: projectHeadToken(head), refsDigest: head.refsDigest, activeWorkflow, mutation: { kind: "update" } });
 }

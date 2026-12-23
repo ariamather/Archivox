@@ -1,5 +1,5 @@
 import { workflowCreationGraph } from "./workflowBoardModel.ts";
-import { frozenNodeGuidance } from "./workflowGuidanceBinding.ts";
+import { assembleGuidance } from "../../../packages/core/src/skills/guidance.ts";
 import { ModelCorrections, ToolProtocolError, canonicalCall, providerRecord as record,
   readProviderArguments, readProviderCall, readProviderTurn, registerCallId } from "./agentProtocolCorrection.ts";
 import { isNonBlankText, matchingFields } from "../../../packages/core/src/workflowGeometry.ts";
@@ -11,8 +11,9 @@ import type { WorkflowInstanceId } from "../../../packages/core/src/workflowModu
 import { openWorkflowModel, type ProviderConfig, type ProviderReadTool } from "./agentProvider.ts";
 import { WorkflowInputError, type WorkflowCall, type WorkflowToolName } from "./workflowEndpoint.ts";
 import { workflowStepFailure } from "./workflowStepRecovery.ts";
-import { advanceWorkflow, workflowAdvanceTransport, type WorkflowAdvanceCommand, type WorkflowInputRequest,
+import { advanceWorkflow, workflowAdvanceTransport, workflowReplyError, type WorkflowAdvanceCommand, type WorkflowInputRequest,
   type WorkflowInputResolver, type WorkflowAdvanceResult } from "./workflowAdvance.ts";
+import { desktopAgentProviderEvent, retireDesktopAgentEvent, type DesktopAgentEvent } from "./projectStore/desktopAdapter.ts";
 
 type ToolCall = { id: string; type: "function"; function: { name: string; arguments: string } };
 export type WorkflowMessage = { role: "user"; content: string }
@@ -24,7 +25,7 @@ export type WorkflowProviderOptions = {
   creation?: () => import("./workflowBoardModel.ts").WorkflowSeed;
   create?: (args: Record<string, unknown>, signal: AbortSignal) => ReturnType<WorkflowCall>;
   call: WorkflowCall;
-  invoke?: (name: string, args: Record<string, unknown>, signal: AbortSignal) => ReturnType<WorkflowCall>;
+  invoke?: (name: string, args: Record<string, unknown>, signal: AbortSignal, event?: DesktopAgentEvent) => ReturnType<WorkflowCall>;
   read: (name: ProviderReadTool, args: Record<string, unknown>, signal: AbortSignal) => Promise<unknown>;
   context: () => { projectId: string; revision: number; contextRevision: number };
   allowImages: boolean;
@@ -92,7 +93,8 @@ function turnFromReply(reply: unknown, model: Model, seen: Set<string>) {
     const resolved = resolveInvocation(name, input, { profile: "workflow", context: tool.context });
     if (resolved.error) throw new ToolProtocolError("schema", resolved.error.errors[0]?.fieldPath);
     if (bytes(raw) > argumentBudget(resolved.leaf, "workflow")) throw new ToolProtocolError("schema");
-    return { call: canonicalCall(id, name, input), name, input, args: resolved.args, leaf: resolved.leaf };
+    return { call: canonicalCall(id, name, input), name, input, args: resolved.args, leaf: resolved.leaf,
+      desktopEvent: desktopAgentProviderEvent(reply, id) };
   });
   if (parsed.length > 1 && parsed.some(({ leaf }) => !leaf.parallel)) throw new ToolProtocolError("batch");
   for (const id of batch) seen.add(id);
@@ -126,10 +128,6 @@ function workflowHostArgs(input: RunSummary, creation = false) {
   if (!record(guards)) return input;
   return { ...args, ...(creation ? {} : { opId }), expectedProjectId: guards.projectId,
     expectedRevision: guards.revision, expectedContextRevision: guards.contextRevision };
-}
-
-function errorMessage(result: Record<string, unknown>) {
-  return record(result.error) && typeof result.error.message === "string" ? result.error.message : undefined;
 }
 
 function checkedStep(run: RunSummary, nodeId: WorkflowInstanceId, args: RunSummary, viewedCandidates: ReadonlySet<unknown>) {
@@ -190,7 +188,17 @@ async function runNode(model: Model, task: string, nodeId: WorkflowInstanceId, r
   const contextRevision = integerInRange(initial.contextRevision) ? initial.contextRevision : currentContextRevision;
   const context = { projectId, revision, contextRevision, ...(authorRequest && { authorCommands: authorRequest.commands }) };
   const { guidanceBinding, ...workflow } = initial;
-  const guidance = await frozenNodeGuidance(projectId, runId, runVersion, nodeId, guidanceBinding);
+  const guidanceScope = { signal: nodeSignal, verifyCurrent() {
+    nodeSignal.throwIfAborted();
+    const current = options.context();
+    if (current.projectId !== projectId || current.revision !== revision || current.contextRevision !== contextRevision) {
+      throw Object.assign(new Error("工作流状态已变化。请重新读取当前工程后重试。"), { code: "workflow_project_changed" });
+    }
+  } };
+  guidanceScope.verifyCurrent();
+  const guidance = await (guidanceBinding === undefined ? assembleGuidance(nodeId, undefined, {}) :
+    (await import("./workflowGuidanceBinding.ts")).frozenNodeGuidance(projectId, runId, runVersion, nodeId, guidanceBinding, guidanceScope));
+  guidanceScope.verifyCurrent();
   const prompt = { task, nodeId, context, workflow, guidance, step: describeDomain({ domain: "workflow", action: "step" }, { profile: "workflow" }) };
   const content = model.json(prompt);
   if (bytes(content) > limits.readTotalBytes) throw budgetError();
@@ -202,7 +210,7 @@ async function runNode(model: Model, task: string, nodeId: WorkflowInstanceId, r
   let reads = 0, readBytes = 0, images = 0, imageTotal = 0;
   let transcriptBytes = bytes(JSON.stringify(messages));
 
-  async function perform(name: string, input: RunSummary, args: RunSummary, leaf: ToolLeaf) {
+  async function perform(name: string, input: RunSummary, args: RunSummary, leaf: ToolLeaf, desktopEvent?: DesktopAgentEvent) {
     try {
       nodeSignal.throwIfAborted();
       if (leaf.exposure.kind !== "domain" || leaf.exposure.domain !== "workflow") return await options.read(name, input, nodeSignal);
@@ -232,7 +240,7 @@ async function runNode(model: Model, task: string, nodeId: WorkflowInstanceId, r
       // Candidate renders and edits are resolved by the shared service with current scene and run guards.
       const stepping = leaf.model.dispatch === "workflow-step";
       const bound = stepping ? { ...args, compact: false } : args;
-      const result = await (options.invoke?.(name, fullWorkflowStepInput(input, bound, stepping), nodeSignal) ??
+      const result = await (options.invoke?.(name, fullWorkflowStepInput(input, bound, stepping), nodeSignal, desktopEvent) ??
         options.call(leaf.id as WorkflowToolName, workflowHostArgs(bound), "provider", nodeSignal));
       if (stepping && !result.error) state = result;
       if (leaf.model.dispatch === "workflow-attach" && !result.error) {
@@ -242,6 +250,8 @@ async function runNode(model: Model, task: string, nodeId: WorkflowInstanceId, r
     } catch (error) {
       nodeSignal.throwIfAborted();
       return providerToolFailure(leaf, error);
+    } finally {
+      if (desktopEvent) void retireDesktopAgentEvent(desktopEvent).catch(() => {});
     }
   }
 
@@ -265,7 +275,7 @@ async function runNode(model: Model, task: string, nodeId: WorkflowInstanceId, r
       // Reserve a bounded response per call before dispatching a mutation.
       if (transcriptBytes + assistantBytes + turn.calls.length * 512 > limits.totalBytes) throw budgetError();
       transcriptBytes += assistantBytes;
-      const results = await Promise.all(turn.calls.map(({ name, input, args, leaf }) => perform(name, input, args, leaf)));
+      const results = await Promise.all(turn.calls.map(({ name, input, args, leaf, desktopEvent }) => perform(name, input, args, leaf, desktopEvent)));
       nodeSignal.throwIfAborted();
       if (proposal) return { state, proposal };
       const stepIndex = turn.calls.findIndex(({ leaf }, index) => leaf.model.dispatch === "workflow-step" && record(results[index]) && !results[index].error);
@@ -347,8 +357,8 @@ async function runManualWorkflow(model: Model, task: string, options: Options, s
   const instanceCount = Array.isArray(initialRun?.instances) ? initialRun.instances.length : 0;
   for (let index = 0; index < Math.max(instanceCount, 1) * 2; index++) {
     signal.throwIfAborted();
-    const error = errorMessage(state);
-    if (error) throw new Error(error);
+    const error = workflowReplyError(state.error);
+    if (error) throw error;
     const run = pendingNode(state, context.projectId);
     if (!run?.currentInstance) return { status: String(state.status) };
     const nodeId = run.currentInstance;
@@ -367,11 +377,12 @@ export function createWorkflowProviderResolver(config: ProviderConfig, task: str
   const corrections = new ModelCorrections();
   let model: Model | undefined;
   return async (request, signal) => {
+    signal.throwIfAborted();
     if (request.defaultInput) return;
     const { binding, nodeId } = request;
     const state = request.state;
-    const error = errorMessage(state);
-    if (error) throw new Error(error);
+    const error = workflowReplyError(state.error);
+    if (error) throw error;
     const active = pendingNode(state, binding.expectedProjectId);
     if (active?.runId !== binding.runId || active.runVersion !== binding.expectedRunVersion ||
         active.currentInstance !== nodeId || active.run.humanApproval !== false ||
@@ -398,15 +409,15 @@ export async function runWorkflowWithProvider(config: ProviderConfig, task: stri
     const creation = options.creation?.();
     const { projectId, revision, contextRevision } = options.context();
     if (projectId !== context.projectId || contextRevision !== context.contextRevision) {
-      throw new Error("工程或协作范围已变化。请从当前工作流状态继续。");
+      throw Object.assign(new Error("工程或协作范围已变化。请从当前工作流状态继续。"), { code: "workflow_project_changed" });
     }
     const args = { opId: crypto.randomUUID(), guards: { projectId, revision, contextRevision },
       ...(creation && { graph: workflowCreationGraph(creation), ...(creation.humanApproval !== undefined &&
         { humanApproval: creation.humanApproval }) }) };
-    state = transport.accept(await (options.create?.(args, signal) ?? options.call("workflow.create", workflowHostArgs(args, true), "provider", signal)));
+    const created = await (options.create?.(args, signal) ?? options.call("workflow.create", workflowHostArgs(args, true), "provider", signal));
+    signal.throwIfAborted();
+    state = transport.accept(created);
   }
-  const openingError = errorMessage(state);
-  if (openingError) throw new Error(openingError);
   if (pendingNode(state, context.projectId)?.run.humanApproval !== false) {
     return runManualWorkflow(openWorkflowModel(config, task, options.allowImages), task, options, signal, state);
   }

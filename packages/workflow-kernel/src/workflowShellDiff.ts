@@ -3,7 +3,7 @@ import type { OwnedSpan, PartOwnershipRecord, ShellConflictCell, ShellConflictCl
 import { maxShellConflictCells } from "../../core/src/workflowShellConflict.ts";
 import { appendIndexed, containsPoint } from "../../core/src/workflowGeometry.ts";
 import { sameEntity } from "../../core/src/sceneOverlay.ts";
-import { AIR } from "../../schematic/src/exchange-common.ts";
+import { AIR } from "@voxel-studio/schematic/nbt";
 import { buildAxes, buildPositionKey, compareBuildPositions } from "./buildInspection.ts";
 import { entityDigest, shellEntityDigest } from "./workflowTemplateEntities.ts";
 import { digestWorkflowJson, digestWorkflowRows } from "./workflowDigest.ts";

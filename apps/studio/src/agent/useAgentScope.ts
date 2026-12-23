@@ -14,6 +14,8 @@ import type { useAgentMaterials } from "./useAgentMaterials";
 import { pinnedBuildSnapshot, requestContext, type AgentEditor, type ConfirmedBuildContext, type LiveBuildContext } from "./buildSnapshot";
 import type { RequestList } from "./useAgentInbox";
 import { sameBuildRevision, type BuildRevision } from "./commands/guards";
+import type { ProjectRecordEditSession } from "../projectStore/commit.ts";
+import { applyUnitScope, focusedUnit, refreshUnitScope, verifyFocusedUnit } from "../agentUnitBinding.ts";
 
 export type SessionHandle = NonNullable<ReturnType<typeof useProjectSession>["handle"]>;
 
@@ -32,25 +34,31 @@ export function requireAgentSession(handle: SessionHandle | undefined, session: 
 
 const suspendedWriteMask: ReadonlySet<string> = new Set();
 
-function fitScope(scope: typeof emptyBuildScope, size: Size) {
+function fitScope(scope: typeof emptyBuildScope, size: Size, top = size.height - 1) {
   const { reference, writeRange, writeMask } = scope;
   const referenceBounds = buildSelectionBounds(reference);
   const clearReference = referenceBounds && !projectContainsBox(size, referenceBounds);
-  const suspendWrite = writeRange && writeMask !== suspendedWriteMask && !projectContainsBox(size, writeRange);
+  const suspendWrite = writeRange && writeMask !== suspendedWriteMask && !projectContainsBox({ ...size, height: top + 1 }, writeRange);
   if (!clearReference && !suspendWrite) return scope;
   return { ...scope, reference: clearReference ? null : reference, writeMask: suspendWrite ? suspendedWriteMask : writeMask,
     contextRevision: scope.contextRevision + 1 };
 }
 
-export function useAgentScope(size: Size | undefined) {
+export function useAgentScope(size: Size | undefined, maxLayer: number,
+  publishWriteDomain: (handle: SessionHandle, domain: Pick<ProjectRecordEditSession, "writeRange" | "writeMask"> &
+    Pick<BuildContext, "contextRevision">) => void) {
   const [storedScope, setScope] = useState(emptyBuildScope);
-  const scope = useMemo(() => size ? fitScope(storedScope, size) : storedScope, [size, storedScope]);
+  const scope = useMemo(() => size && !storedScope.unitScope ? fitScope(storedScope, size, maxLayer) : storedScope, [size, maxLayer, storedScope]);
+  const localScope = useRef(emptyBuildScope);
+  const unit = useRef<ReturnType<typeof focusedUnit>>(undefined);
   const liveScope = useRef(storedScope);
   const selectionVersion = useRef({ key: "", revision: 0 });
   const confirmed = useRef<ReadPresentation>(null);
   const resourcesInLayout = useRef<ReadPresentation["resources"]>(null);
   const scene = useRef<ScopedEditContext>(null);
+  const committedHandle = useRef<SessionHandle>(null);
   const inbox = useRef<{ value: LiveBuildContext; scope: typeof emptyBuildScope; requests: RequestList }>(null);
+  const presentedInbox = useRef<{ handle: SessionHandle; writerSignal: AbortSignal | undefined; requests: RequestList }>(null);
   const listeners = useRef(new Set<() => void>());
 
   function notify() {
@@ -62,13 +70,22 @@ export function useAgentScope(size: Size | undefined) {
     return () => { listeners.current.delete(listener); };
   }
 
-  function reset() {
+  function captureUnitLock() {
+    const { writeRange, writeMask } = localScope.current;
+    return { ...emptyBuildScope, writeRange, writeMask, contextRevision: liveScope.current.contextRevision + 1 };
+  }
+
+  function reset(seed?: ReturnType<typeof captureUnitLock>) {
     confirmed.current = null;
+    presentedInbox.current = null;
     scene.current = null;
+    committedHandle.current = null;
     inbox.current = null;
     selectionVersion.current = { key: "", revision: 0 };
-    liveScope.current = emptyBuildScope;
-    setScope(emptyBuildScope);
+    liveScope.current = seed ?? emptyBuildScope;
+    localScope.current = seed ?? emptyBuildScope;
+    unit.current = undefined;
+    setScope(liveScope.current);
     notify();
   }
 
@@ -76,7 +93,9 @@ export function useAgentScope(size: Size | undefined) {
     const previous = liveScope.current;
     const reference = previous.reference === sentReference ? null : previous.reference;
     const next = { ...previous, reference, contextRevision: previous.contextRevision + 1 };
+    localScope.current = { ...localScope.current, reference, contextRevision: next.contextRevision };
     liveScope.current = next;
+    if (committedHandle.current) publishWriteDomain(committedHandle.current, next);
     setScope(next);
     notify();
   }
@@ -84,13 +103,16 @@ export function useAgentScope(size: Size | undefined) {
   function scopeAfterChange(previous: typeof emptyBuildScope, change: BuildScopeChange) {
     const updated = updateBuildScope(previous, change);
     const plot = inbox.current?.value.size;
-    return updated !== previous && plot ? fitScope(updated, plot) : updated;
+    return updated !== previous && plot ? fitScope(updated, plot, maxLayer) : updated;
   }
 
   function changeScope(change: BuildScopeChange) {
-    const previous = liveScope.current;
-    const next = scopeAfterChange(previous, change);
-    if (next === previous) return;
+    const previous = localScope.current;
+    const requested = scopeAfterChange(previous, change);
+    if (requested === previous) return;
+    localScope.current = requested;
+    const bounds = inbox.current?.value.projectBounds;
+    const next = bounds ? applyUnitScope(requested, unit.current, bounds) : requested;
     liveScope.current = next;
     if (change.target === "write") {
       const selectionRevision = ++selectionVersion.current.revision;
@@ -98,22 +120,32 @@ export function useAgentScope(size: Size | undefined) {
         scene.current = { ...scene.current, selectionRevision, writeRange: next.writeRange, writeMask: next.writeMask };
       }
     }
+    if (committedHandle.current) publishWriteDomain(committedHandle.current, next);
     setScope(next);
     notify();
   }
 
-  function scopeForPublication(size: Size, previous: LiveBuildContext | undefined, rangeKey: string) {
+  function scopeForPublication(build: LiveBuildContext, previous: LiveBuildContext | undefined, rangeKey: string) {
+    const { size, projectId } = build;
     const previousScope = liveScope.current;
     // The live scope can advance between render and layout. Reconcile that version before opening the read barrier.
-    const next = previous && sameProjectSize(previous.size, size) ? previousScope : fitScope(previousScope, size);
-    if (selectionVersion.current.key !== rangeKey || next.writeMask !== previousScope.writeMask) {
+    const previousLocal = localScope.current;
+    const focused = focusedUnit(projectId);
+    const preserve = (focused && !previous) || (previous && sameProjectSize(previous.size, size) && (focused || !unit.current));
+    const fit = preserve ? previousLocal : fitScope(previousLocal, size, unit.current && !focused ? maxLayer : undefined);
+    const refitTerritory = Boolean(focused && previous && !sameProjectSize(previous.size, size));
+    const next = refreshUnitScope(previousScope, fit, unit.current, focused, build, refitTerritory || fit !== previousLocal);
+    localScope.current = fit.contextRevision === next.contextRevision ? fit : { ...fit, contextRevision: next.contextRevision };
+    unit.current = focused;
+    if (selectionVersion.current.key !== rangeKey || next.writeMask !== previousScope.writeMask || next.writeRange !== previousScope.writeRange) {
       selectionVersion.current = { key: rangeKey, revision: selectionVersion.current.revision + 1 };
     }
     return next;
   }
 
-  function publishInbox(next: typeof emptyBuildScope, build: LiveBuildContext, requests: RequestList) {
-    inbox.current = { value: next === scope ? build : withBuildContext(build, next), scope: next, requests };
+  function publishInbox(next: typeof emptyBuildScope, build: LiveBuildContext, requests: RequestList, expandable: boolean | undefined) {
+    const value = next === scope ? build : withBuildContext(build, { ...next, expandable: next.unitScope ? false : expandable });
+    inbox.current = { value, scope: next, requests };
     if (next !== liveScope.current) {
       liveScope.current = next;
       setScope(next);
@@ -123,16 +155,19 @@ export function useAgentScope(size: Size | undefined) {
 
   function publishCommitted(project: Project, handle: SessionHandle, selection: AgentEditor["selection"],
     build: LiveBuildContext, requests: RequestList, catalogChanged: boolean) {
+    presentedInbox.current = null;
     const { rangeKey, agentRange, mask } = selection;
     const previous = inbox.current?.value;
-    const next = scopeForPublication(project.size, previous, rangeKey);
+    const next = scopeForPublication(build, previous, rangeKey);
+    committedHandle.current = handle;
+    publishWriteDomain(handle, next);
     scene.current = {
       windowSessionId: handle.id, projectId: project.id, generation: project.generation, blockCatalog: build.blockCatalog,
-      expandable: project.expandable, projectBounds: build.projectBounds, selectionRevision: selectionVersion.current.revision,
+      expandable: next.unitScope ? false : project.expandable, projectBounds: build.projectBounds, selectionRevision: selectionVersion.current.revision,
       selection: agentRange, selectionMask: mask, templateDataVersion: project.document?.dataVersion, scene: project.history,
       writeRange: next.writeRange, writeMask: next.writeMask,
     };
-    publishInbox(next, build, requests);
+    publishInbox(next, build, requests, project.expandable);
     if (catalogChanged) advance();
     if (previous?.projectId === project.id && previous.revision !== project.generation && requests.inbox?.live) advance();
   }
@@ -145,6 +180,8 @@ export function useAgentScope(size: Size | undefined) {
     confirmed.current = { project, view, scope: confirmedScope(buildContext, snapshot.sessionEpoch), model: Object.freeze({ ...model, buildContext,
       scopeKey: [buildContext.revision, buildContext.contextRevision, model.selectionKey].join(":") }), resources: Object.freeze(resources) };
     sessionCandidateRead(handle).present(snapshot, confirmed.current);
+    if (inbox.current) presentedInbox.current = { handle, writerSignal: handle.writerSignal, requests: inbox.current.requests };
+    notify();
   }
 
   function acquireConfirmedRead(handle: SessionHandle) {
@@ -152,6 +189,7 @@ export function useAgentScope(size: Size | undefined) {
     const lease = handle.acquireConfirmedRead();
     const presentation = confirmed.current;
     if (presentation?.model.buildContext.pageScene !== lease.snapshot.pageScene) throw new Error("工程已更新，请重新读取。");
+    verifyFocusedUnit(presentation.project.id, liveScope.current.unitScope);
     requireCurrentPresentation(presentation.model.buildContext, liveScope.current, selectionVersion.current.revision,
       presentation.resources.previews === resourcesInLayout.current!.previews);
     return { ...lease, ...presentation, candidates: sessionCandidateRead(handle) };
@@ -160,6 +198,7 @@ export function useAgentScope(size: Size | undefined) {
   function readEdit(handle: SessionHandle, allowBusy = false) {
     const context = scene.current;
     if (context?.windowSessionId !== handle.id) throw new Error("工程已切换，请重新连接。");
+    verifyFocusedUnit(context.projectId, liveScope.current.unitScope);
     const projectScene = handle.readConfirmed(allowBusy);
     if (context.generation !== projectScene.head.generation) throw new Error("工程已更新，请重新读取。");
     return { ...context, scene: projectScene.history, projectScene };
@@ -176,7 +215,12 @@ export function useAgentScope(size: Size | undefined) {
   return {
     scope, writeSuspended: scope.writeMask === suspendedWriteMask, reset, advance, changeScope, subscribe,
     publishCommitted, publishPresentation, acquireConfirmedRead, readEdit, readInbox,
-    currentScope: () => liveScope.current,
+    currentScope: () => liveScope.current, captureUnitLock,
+    presented(handle: SessionHandle, requests: RequestList) {
+      const view = presentedInbox.current;
+      if (view?.handle === handle && view.requests === requests && view.writerSignal === handle.writerSignal &&
+        !view.writerSignal?.aborted && inbox.current?.requests === requests) return confirmed.current;
+    },
   };
 }
 

@@ -40,6 +40,14 @@ export const relayMcpUrl = (endpoint: RelayEndpoint) => `${endpoint.base}/mcp`;
 
 export class RelayProtocolError extends Error {}
 
+export function readRelayStartFailure(value: unknown) {
+  if (typeof value !== "object" || value === null || !("code" in value) || !("message" in value)) return;
+  const { code, message } = value;
+  if (typeof message === "string" && (code === "incompatible" || code === "missing_component" || code === "unavailable")) {
+    return { code, message };
+  }
+}
+
 type RelayHealth = { mode: RelayMode; accepting: boolean };
 
 function parseHealth(data: unknown, endpoint: RelayEndpoint, expected: RelayMode | undefined): RelayHealth {

@@ -1,7 +1,7 @@
 import type { MacroSpatialSpec } from "../../core/src/workflow.ts";
 import { loftProfileBudget } from "../../core/src/workflowGuideProfiles.ts";
 import { validateMacroSpatialSpec } from "../../core/src/workflowPlanning.ts";
-import { maxPlotAxis } from "../../agent-tools/src/build-limits.ts";
+import { maxPlotAxis } from "../../core/src/workflowNumbers.ts";
 
 export type ScopedProgramOptions = {
   autoConnect: boolean;

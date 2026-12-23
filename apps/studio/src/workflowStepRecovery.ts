@@ -1,5 +1,5 @@
 import type { AvailableCommand, WorkflowStep } from "./workflowCommandDispatcher.ts";
-import type { WorkflowStepError } from "./workflowEndpoint.ts";
+import type { WorkflowStepError, WorkflowStorageFailure } from "./workflowEndpoint.ts";
 
 type StopReason = { code: string; message: string };
 type RecoveryFacts = {
@@ -71,6 +71,16 @@ export function boundedWorkflowMessage(message: string, bytes: number) {
     prefix += character;
   }
   return prefix + "…";
+}
+
+export function workflowStorageRefusal(failure: WorkflowStorageFailure) {
+  return { error: { ...failure, recovery: { retryable: false, next: "review_commands" } } };
+}
+
+export function workflowStorageStopReason(failure: WorkflowStorageFailure, expectedRunVersion: number) {
+  const { code, message, details, nodeId } = failure;
+  return { code, message: boundedWorkflowMessage(message, 4096), details, ...(nodeId !== undefined && { nodeId }),
+    recovery: { retryable: false, next: "review_commands", expectedRunVersion } };
 }
 
 export function workflowStepFailure(code: string, message: string) {

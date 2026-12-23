@@ -7,6 +7,8 @@ use tauri::{AppHandle, Manager, State};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::sync::oneshot;
+use serde_json::{json, Value};
+use crate::library::AgentDocument;
 
 const RELAY_PORT: u16 = 4189;
 const HEALTH_CONNECT_TIMEOUT: Duration = Duration::from_millis(3_500);
@@ -16,6 +18,64 @@ const STARTUP_TIMEOUT: Duration = Duration::from_secs(6);
 const CANDIDATE_REAP_TIMEOUT: Duration = Duration::from_secs(1);
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(2);
 const SHUTTING_DOWN: &str = "应用正在退出。";
+const STUDIO_AGENT: &str = "Local Agent relay delivery is unavailable";
+// Existing relay studioInputBytes, plus room for the bounded poll envelope.
+const AGENT_RELAY_REPLY_BYTES: usize = 131_072 + MAX_HEALTH_RESPONSE as usize;
+
+/// The native Studio document owns registration and receives poll replies
+/// directly. Bulk result uploads keep their existing browser transport.
+pub(crate) async fn studio_agent(document: AgentDocument, origin: &str, request: Value) -> Result<Value, String> {
+    if request["version"] != 3 || request.as_object().is_none_or(|object| object.len() != 4) {
+        return Err(STUDIO_AGENT.into());
+    }
+    let path = request["path"].as_str().filter(|path| matches!(*path, "connect" | "poll" | "close")).ok_or(STUDIO_AGENT)?;
+    let body = &request["body"];
+    let lease = body["lease"].as_str().filter(|id| id.len() == 36 && id.bytes().all(|byte| byte.is_ascii_hexdigit() || byte == b'-'))
+        .ok_or(STUDIO_AGENT)?;
+    if path == "poll" {
+        let (owner, lease, origin) = (document.clone(), lease.to_owned(), origin.to_owned());
+        super::blocking(move || owner.relay_poll(&lease, &origin)).await?;
+    }
+    if path == "close" {
+        let (owner, lease, origin) = (document.clone(), lease.to_owned(), origin.to_owned());
+        super::blocking(move || owner.relay_retire(&lease, &origin)).await?;
+    }
+    let timeout = match path { "poll" => 12, "connect" => 5, _ => 4 };
+    let client = reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(timeout)).build().map_err(|_| STUDIO_AGENT)?;
+    let mut response = client.post(format!("http://127.0.0.1:{RELAY_PORT}/studio/{path}"))
+        .header("Origin", origin).json(body).send().await.map_err(|_| STUDIO_AGENT)?;
+    let status = response.status().as_u16();
+    let expires = response.headers().get("X-Voxel-Lease-Until").and_then(|value| value.to_str().ok()).and_then(|value| value.parse::<i64>().ok());
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|_| STUDIO_AGENT)? {
+        if chunk.len() > AGENT_RELAY_REPLY_BYTES - bytes.len() { return Err(STUDIO_AGENT.into()); }
+        bytes.extend_from_slice(&chunk);
+    }
+    let reply: Value = if bytes.is_empty() { Value::Null } else { serde_json::from_slice(&bytes).map_err(|_| STUDIO_AGENT)? };
+    let (lease, origin) = (lease.to_owned(), origin.to_owned());
+    let event = match (path, status) {
+        ("connect", 201) if body["expectedMode"] == "local" && reply["mode"] == "local" && reply["status"] == "connected" => {
+            let session = body["sessionId"].as_str().ok_or(STUDIO_AGENT)?.to_owned();
+            let project = body["projectId"].as_str().ok_or(STUDIO_AGENT)?.to_owned();
+            let until = reply["leaseUntil"].as_i64().ok_or(STUDIO_AGENT)?;
+            super::blocking(move || document.relay_registered(&lease, &origin, &session, &project, until)).await?;
+            Value::Null
+        }
+        ("poll", 200) => {
+            let project = body["projectId"].as_str().map(str::to_owned);
+            let until = expires.ok_or(STUDIO_AGENT)?;
+            let delivery = reply.clone();
+            super::blocking(move || document.relay_delivery(&lease, &origin, project.as_deref(), until, &delivery)).await?
+        }
+        ("poll", 410) => {
+            super::blocking(move || document.relay_retire(&lease, &origin)).await?;
+            Value::Null
+        }
+        _ => Value::Null,
+    };
+    Ok(json!({"status": status, "body": reply, "leaseUntil": expires, "event": event}))
+}
 
 pub struct RelayStarter {
     ensure_lock: tokio::sync::Mutex<()>,
@@ -44,6 +104,33 @@ struct RelayState {
     shutting_down: bool,
     cancel_startup: Option<mpsc::Sender<StartupSignal>>,
     sidecar: Sidecar,
+}
+
+#[derive(Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+enum RelayStartCode {
+    Incompatible,
+    MissingComponent,
+    Unavailable,
+}
+
+#[derive(Debug, PartialEq, Eq, serde::Serialize)]
+pub struct RelayStartError {
+    code: RelayStartCode,
+    message: String,
+}
+
+impl RelayStartError {
+    fn new(code: RelayStartCode, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+        }
+    }
+
+    fn unavailable(message: impl Into<String>) -> Self {
+        Self::new(RelayStartCode::Unavailable, message)
+    }
 }
 
 enum StartupSignal {
@@ -75,16 +162,16 @@ impl RelayStarter {
     async fn ensure(
         &self,
         port: u16,
-        make_command: impl FnOnce() -> Result<Command, String>,
-    ) -> Result<(), String> {
+        make_command: impl FnOnce() -> Result<Command, RelayStartError>,
+    ) -> Result<(), RelayStartError> {
         let _ensure = self.ensure_lock.lock().await;
         {
             let state = self.lifecycle.state.lock().unwrap();
             if state.shutting_down {
-                return Err(SHUTTING_DOWN.into());
+                return Err(RelayStartError::unavailable(SHUTTING_DOWN));
             }
             if state.cancel_startup.is_some() {
-                return Err("本机 MCP 中继正在启动。请重试。".into());
+                return Err(RelayStartError::unavailable("本机 MCP 中继正在启动。请重试。"));
             }
         }
         match wait_for_draining(port).await {
@@ -97,15 +184,15 @@ impl RelayStarter {
         let launched = self.spawn(make_command()?, port)?;
         let startup = tokio::time::timeout(self.startup_timeout + CANDIDATE_REAP_TIMEOUT, launched)
             .await
-            .map_err(|_| "等待本机 MCP 中继启动及回收超时。")?
-            .map_err(|_| "无法启动本机 MCP 中继。")?;
+            .map_err(|_| RelayStartError::unavailable("等待本机 MCP 中继启动及回收超时。"))?
+            .map_err(|_| RelayStartError::unavailable("无法启动本机 MCP 中继。"))?;
 
         // Check health after our child confirmed its bind or was reaped. In the
         // latter case another relay can have won the bind race.
         let probe = wait_for_draining(port).await;
         let state = self.lifecycle.state.lock().unwrap();
         if state.shutting_down {
-            return Err(SHUTTING_DOWN.into());
+            return Err(RelayStartError::unavailable(SHUTTING_DOWN));
         }
         match probe {
             Probe::Ready => return Ok(()),
@@ -114,18 +201,19 @@ impl RelayStarter {
         }
 
         let message = format!("中继启动失败。请检查 Node.js 版本及本机端口 {port} 是否被占用。");
-        match (startup, &state.sidecar) {
-            (Err(detail), _) => Err(format!("{message} ({detail})")),
+        let message = match (startup, &state.sidecar) {
+            (Err(detail), _) => format!("{message} ({detail})"),
             (Ok(()), Sidecar::Exited(status)) => {
-                Err(format!("{message} ({})", exit_description(status)))
+                format!("{message} ({})", exit_description(status))
             }
-            (Ok(()), _) => Err(message),
-        }
+            (Ok(()), _) => message,
+        };
+        Err(RelayStartError::unavailable(message))
     }
 
-    fn check_shutdown(&self) -> Result<(), String> {
+    fn check_shutdown(&self) -> Result<(), RelayStartError> {
         if self.lifecycle.state.lock().unwrap().shutting_down {
-            Err(SHUTTING_DOWN.into())
+            Err(RelayStartError::unavailable(SHUTTING_DOWN))
         } else {
             Ok(())
         }
@@ -135,15 +223,15 @@ impl RelayStarter {
         &self,
         command: Command,
         port: u16,
-    ) -> Result<oneshot::Receiver<Result<(), String>>, String> {
+    ) -> Result<oneshot::Receiver<Result<(), String>>, RelayStartError> {
         let mut state = self.lifecycle.state.lock().unwrap();
         if state.shutting_down {
-            return Err(SHUTTING_DOWN.into());
+            return Err(RelayStartError::unavailable(SHUTTING_DOWN));
         }
         if state.cancel_startup.is_some()
             || !matches!(state.sidecar, Sidecar::Idle | Sidecar::Exited(_))
         {
-            return Err("本机 MCP 中继暂时无法响应。请重试。".into());
+            return Err(RelayStartError::unavailable("本机 MCP 中继暂时无法响应。请重试。"));
         }
         let (signal, startup) = mpsc::channel();
         let (sender, receiver) = oneshot::channel();
@@ -199,7 +287,7 @@ impl RelayStarter {
                     }
                 }
             })
-            .map_err(|error| format!("无法启动本机 MCP 中继。({error})"))?;
+            .map_err(|error| RelayStartError::unavailable(format!("无法启动本机 MCP 中继。({error})")))?;
         state.cancel_startup = Some(signal);
         Ok(receiver)
     }
@@ -306,6 +394,7 @@ enum Probe {
     Draining,
     Incompatible,
     Timeout,
+    Unavailable,
 }
 
 fn classify_health(health: serde_json::Value) -> Probe {
@@ -359,7 +448,7 @@ async fn ready(port: u16) -> Probe {
         Ok(Err(error)) if error.kind() == io::ErrorKind::ConnectionRefused => {
             return Probe::NoListener;
         }
-        Ok(Err(_)) => return Probe::Incompatible,
+        Ok(Err(_)) => return Probe::Unavailable,
         Err(_) => return Probe::Timeout,
     };
     let request = format!("GET /health HTTP/1.0\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n");
@@ -372,7 +461,7 @@ async fn ready(port: u16) -> Probe {
     .await
     {
         Ok(Ok(bytes)) => parse_health_response(&bytes),
-        Ok(Err(_)) => Probe::Incompatible,
+        Ok(Err(_)) => Probe::Unavailable,
         Err(_) => Probe::Timeout,
     }
 }
@@ -388,11 +477,15 @@ async fn wait_for_draining(port: u16) -> Probe {
     }
 }
 
-fn probe_error(probe: Probe, port: u16) -> String {
+fn probe_error(probe: Probe, port: u16) -> RelayStartError {
     match probe {
-        Probe::Incompatible => format!("端口 {port} 上的服务与本机 MCP 中继不兼容。请退出旧服务或升级。"),
-        Probe::Draining => format!("端口 {port} 上的本机 MCP 中继正在退出。请重试。"),
-        Probe::Timeout => format!("检查端口 {port} 上的本机 MCP 中继超时。请重试。"),
+        Probe::Incompatible => RelayStartError::new(
+            RelayStartCode::Incompatible,
+            format!("端口 {port} 上的服务与本机 MCP 中继不兼容。请退出旧服务或升级。"),
+        ),
+        Probe::Draining => RelayStartError::unavailable(format!("端口 {port} 上的本机 MCP 中继正在退出。请重试。")),
+        Probe::Timeout => RelayStartError::unavailable(format!("检查端口 {port} 上的本机 MCP 中继超时。请重试。")),
+        Probe::Unavailable => RelayStartError::unavailable(format!("端口 {port} 上的本机 MCP 中继暂时无法响应。请重试。")),
         _ => unreachable!("only failed probes are reported"),
     }
 }
@@ -439,10 +532,15 @@ fn node_path() -> Option<PathBuf> {
     configured
 }
 
-fn relay_command(script: &Path) -> Result<Command, String> {
-    let node = node_path().ok_or("桌面 MCP 需要本机安装 Node.js 24 或更新版本。")?;
-    let directory = script.parent().ok_or("无法读取中继目录。")?;
-    let entry = script.file_name().ok_or("安装目录中缺少 MCP 中继。")?;
+fn relay_command(script: &Path) -> Result<Command, RelayStartError> {
+    let node = node_path().ok_or_else(|| {
+        RelayStartError::new(
+            RelayStartCode::MissingComponent,
+            "桌面 MCP 需要本机安装 Node.js 24 或更新版本。",
+        )
+    })?;
+    let directory = script.parent().ok_or_else(|| RelayStartError::unavailable("无法读取中继目录。"))?;
+    let entry = script.file_name().ok_or_else(missing_relay_script)?;
     let mut command = Command::new(node);
     #[cfg(target_os = "macos")]
     // The relay is plain JavaScript. Run without JIT so the signed sidecar
@@ -462,25 +560,31 @@ fn relay_command(script: &Path) -> Result<Command, String> {
     Ok(command)
 }
 
+fn missing_relay_script() -> RelayStartError {
+    RelayStartError::new(RelayStartCode::MissingComponent, "安装目录中缺少 MCP 中继。")
+}
+
 #[tauri::command]
-pub async fn relay_start(app: AppHandle, state: State<'_, RelayStarter>) -> Result<(), String> {
+pub async fn relay_start(app: AppHandle, state: State<'_, RelayStarter>) -> Result<(), RelayStartError> {
     state
         .ensure(RELAY_PORT, || {
             let script = app
                 .path()
                 .resource_dir()
                 .map_err(|_| {
-                    if cfg!(target_os = "macos") {
+                    RelayStartError::unavailable(if cfg!(target_os = "macos") {
                         "无法读取中继目录。请将应用复制到「应用程序」，直接打开应用并重试。"
                     } else {
                         "无法读取中继目录。"
-                    }
+                    })
                 })?
                 .join("relay/server.mjs");
-            if !script.is_file() {
-                return Err("安装目录中缺少 MCP 中继。".into());
+            match script.metadata() {
+                Ok(metadata) if metadata.is_file() => relay_command(&script),
+                Ok(_) => Err(missing_relay_script()),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => Err(missing_relay_script()),
+                Err(error) => Err(RelayStartError::unavailable(format!("无法读取 MCP 中继。({error})"))),
             }
-            relay_command(&script)
         })
         .await
 }

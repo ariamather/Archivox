@@ -1,5 +1,5 @@
 import { Int8, type CompoundTag } from "nbtify";
-import { paletteTag } from "../../schematic/src/exchange-common.ts";
+import { paletteTag } from "@voxel-studio/schematic/nbt";
 import type { FlatTerrain } from "./terrain.ts";
 
 /** Java 1.16+ SimpleBitStorage leaves the high remainder bits in each word unused. */
@@ -22,11 +22,11 @@ export function terrainCells(terrain: FlatTerrain, section: number) {
   return cells;
 }
 
-function sectionTag(section: number, blockStates: CompoundTag): CompoundTag {
-  return { Y: new Int8(section - 4), biomes: { palette: ["minecraft:plains"] }, block_states: blockStates };
+function sectionTag(section: number, blockStates: CompoundTag, biome: string): CompoundTag {
+  return { Y: new Int8(section - 4), biomes: { palette: [biome] }, block_states: blockStates };
 }
 
-export function encodeSection(section: number, cells: string[]) {
+export function encodeSection(section: number, cells: string[], biome = "minecraft:plains") {
   const indices = new Uint16Array(4096);
   const ids = new Map<string, number>();
   for (let i = 0; i < cells.length; i++) {
@@ -40,11 +40,11 @@ export function encodeSection(section: number, cells: string[]) {
   }
   const palette = Array.from(ids.keys(), paletteTag);
   const data = palette.length === 1 ? undefined : pack(indices, Math.max(4, Math.ceil(Math.log2(ids.size))));
-  return sectionTag(section, { palette, data });
+  return sectionTag(section, { palette, data }, biome);
 }
 
-export function baseSections(terrain: FlatTerrain) {
-  return Array.from({ length: 24 }, (_, i) => encodeSection(i, terrainCells(terrain, i)));
+export function baseSections(terrain: FlatTerrain, biome?: string) {
+  return Array.from({ length: 24 }, (_, i) => encodeSection(i, terrainCells(terrain, i), biome));
 }
 
 const heightmapTypes = ["WORLD_SURFACE", "OCEAN_FLOOR", "MOTION_BLOCKING", "MOTION_BLOCKING_NO_LEAVES"] as const;

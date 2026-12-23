@@ -1,19 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { fromBase64, getNativeBridge } from "./nativeBridge";
+import { getNativeBridge } from "./nativeBridge";
+import { desktopResourceOperations, type DesktopResource } from "./resourceLibraryDesktop.ts";
 import { vanillaKey, vanillaSize, vanillaUrl, type LibraryCommand, type LibraryResponse, type LibrarySnapshot } from "./resourceLibrary";
 
-type LibraryRequest = "startup-read" | "startup-import" | "base-import";
+type LibraryRequest = "startup-read" | "startup-import" | "base-import" | "native-import";
 const captureDownloadBudgetMs = 5000;
 
-async function readStartupResources(): Promise<File[]> {
-  const bridge = getNativeBridge();
-  const files: File[] = [];
-  if (!bridge) return files;
-  for (;;) {
-    const next = await bridge.invoke<{ name: string; base64: string } | null>("voxel_next_startup_resource");
-    if (!next) return files;
-    files.push(new File([Uint8Array.from(fromBase64(next.base64))], next.name));
-  }
+function hasDesktopSources(sources: DesktopResource[], current?: LibrarySnapshot | null) {
+  const known = new Set(sources.map(source => source.key));
+  const cached = current?.sources.filter(source => known.has(source.key)).map(source => source.key);
+  return !sources.length || cached?.length === sources.length && sources.every(({ key }, index) => key === cached[index]);
 }
 
 export function useModCatalog() {
@@ -23,9 +19,11 @@ export function useModCatalog() {
   const [baseNotice, setBaseNotice] = useState("");
   const [initialMaterialsReady, setInitialMaterialsReady] = useState(false);
   const [pending, setPending] = useState(0);
+  const [nativePending, setNativePending] = useState(false);
   const worker = useRef<Worker | null>(null);
   const download = useRef<AbortController | null>(null);
   const requests = useRef<(LibraryRequest | undefined)[]>([]);
+  const nativeSources = useRef<DesktopResource[] | undefined>(undefined);
   const initial = useRef({
     catalog: null as LibrarySnapshot | null,
     ready: false,
@@ -76,6 +74,18 @@ export function useModCatalog() {
     worker.current.postMessage(command);
   }, []);
 
+  const syncDesktop = useCallback(async (sources: DesktopResource[], request?: LibraryRequest, signal?: AbortSignal) => {
+    const bridge = getNativeBridge();
+    const library = worker.current;
+    if (!bridge || !library || signal?.aborted) return;
+    if (hasDesktopSources(sources, initial.current.catalog)) {
+      if (request) send({ type: "read" }, request);
+      return;
+    }
+    const files = await desktopResourceOperations(bridge).files(sources, signal);
+    if (worker.current === library && !signal?.aborted) send({ type: "import", files }, request ?? "native-import");
+  }, [send]);
+
   const installBase = useCallback(async () => {
     if (!initial.current.catalog && !initial.current.ready) return;
     if (download.current || requests.current.includes("base-import")) return;
@@ -91,6 +101,8 @@ export function useModCatalog() {
       if (blob.size !== vanillaSize) throw new Error();
       if (download.current !== controller) return;
       controller.signal.throwIfAborted();
+      const bridge = getNativeBridge();
+      if (bridge) await desktopResourceOperations(bridge).installOfficial(blob, controller.signal);
       send({ type: "import", official: true, files: [new File([blob], "1.20.1.jar")] }, "base-import");
       setBaseNotice("正在校验并索引原版材质…");
     } catch {
@@ -105,6 +117,7 @@ export function useModCatalog() {
   }, [send, settleInitialMaterials]);
 
   useEffect(() => {
+    const lifetime = new AbortController();
     const library = new Worker(new URL("./resourceLibrary.worker.ts", import.meta.url), { type: "module" });
     worker.current = library;
     const channel = typeof BroadcastChannel === "function" ? new BroadcastChannel("voxel-material-library") : null;
@@ -114,7 +127,14 @@ export function useModCatalog() {
       setPending(count => Math.max(0, count - 1));
       if (!data.snapshot) {
         const message = data.error ?? "本机材质库读写失败。";
+        // The same Worker parses Web and native archives. A rejected desktop
+        // selection must not poison every future launch or resource import.
+        if (bridge && data.rejectedKey && data.rejectedKey !== vanillaKey &&
+            (request === "native-import" || request === "startup-import")) {
+          void desktopResourceOperations(bridge).remove(data.rejectedKey).catch(error => setStartupError(String(error)));
+        }
         if (request === "startup-import") {
+          nativeSources.current = undefined;
           setStartupError(message);
           send({ type: "read" }, "startup-read");
         } else setNotice(message);
@@ -126,7 +146,17 @@ export function useModCatalog() {
       setCatalog(data.snapshot);
       setNotice("");
       if (data.changed) channel?.postMessage("refresh");
-      if (data.snapshot.sources.some(source => source.key === vanillaKey)) {
+      const startup = request === "startup-read" || request === "startup-import" ? nativeSources.current : undefined;
+      if (request === "startup-import") nativeSources.current = undefined;
+      if (startup && request === "startup-read" && !hasDesktopSources(startup, data.snapshot)) {
+        void syncDesktop(startup, "startup-import", lifetime.signal).catch(error => {
+          if (worker.current !== library) return;
+          setStartupError(String(error));
+          settleInitialMaterials();
+        });
+      } else if (data.snapshot.sources.some(source => source.key === vanillaKey) &&
+          (!startup || startup.some(source => source.key === vanillaKey))) {
+        if (request === "startup-read") nativeSources.current = undefined;
         download.current?.abort(); download.current = null; setBaseNotice("");
         settleInitialMaterials();
       } else if (!initial.current.ready && (request === "startup-read" || request === "startup-import")) {
@@ -138,26 +168,44 @@ export function useModCatalog() {
       download.current?.abort();
       download.current = null;
       requests.current.length = 0;
+      nativeSources.current = undefined;
       setPending(0); setNotice("材质库读取中断，请重新打开工作台。"); setBaseNotice("");
       settleInitialMaterials();
     };
-    void readStartupResources().then(files => {
+    const bridge = getNativeBridge();
+    void (bridge ? desktopResourceOperations(bridge).list("startup") : Promise.resolve(undefined)).then(sources => {
       if (worker.current !== library) return;
-      if (files.length) send({ type: "import", files }, "startup-import");
-      else send({ type: "read" }, "startup-read");
+      nativeSources.current = sources;
+      send({ type: "read" }, "startup-read");
     }, error => {
       if (worker.current !== library) return;
       setStartupError(String(error));
       send({ type: "read" }, "startup-read");
     });
     return () => {
+      lifetime.abort();
       download.current?.abort(); download.current = null;
       requests.current.length = 0;
       worker.current = null; library.terminate(); channel?.close();
     };
-  }, [send, installBase, settleInitialMaterials]);
+  }, [send, installBase, settleInitialMaterials, syncDesktop]);
 
-  return { catalog, initialMaterialsReady, readSettledCatalog, cacheNotice: cacheNotice || startupError, baseNotice, busy: pending > 0, installBase,
+  const bridge = getNativeBridge();
+  function nativeAction(action: () => Promise<void>) {
+    setNativePending(true);
+    setStartupError("");
+    void action().catch(error => setStartupError(String(error))).finally(() => setNativePending(false));
+  }
+
+  return { catalog, initialMaterialsReady, readSettledCatalog, cacheNotice: cacheNotice || startupError, baseNotice,
+    busy: pending > 0 || nativePending, installBase,
+    pickNativeResources: bridge && (() => nativeAction(async () => syncDesktop(await desktopResourceOperations(bridge).list("pick")))),
     importFiles: (files: File[]) => { setStartupError(""); send({ type: "import", files }); },
-    removeSource: (key: string) => send({ type: "remove", key }) };
+    removeSource: (key: string) => {
+      if (!bridge) { send({ type: "remove", key }); return; }
+      nativeAction(async () => {
+        await desktopResourceOperations(bridge).remove(key);
+        send({ type: "remove", key });
+      });
+    } };
 }

@@ -1,4 +1,4 @@
-use super::{project_gc, workflow_records};
+use super::{project_store::maintenance::gc, workflow_records};
 use super::project_protocol::{self as protocol, REFS};
 use super::{
     database_error, decode_value, receipt_key, validate_id, write_domain_row, Key, Library, Store,
@@ -603,7 +603,7 @@ impl Library {
             }))
         });
         if releases_references {
-            project_gc::collect(&transaction)?;
+            gc::collect(&transaction)?;
         }
         transaction.commit().map_err(database_error)?;
         Ok(json!({"status": "committed", "receipt": plan.receipt}))

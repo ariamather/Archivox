@@ -2,7 +2,7 @@ import type { SceneBlock } from "../../../packages/core/src/index.ts";
 import type { PartOwnershipRecord, WorkflowGuide } from "../../../packages/core/src/workflow.ts";
 import { maxPlacedBlocks } from "../../../packages/agent-tools/src/build-limits.ts";
 import { appendIndexed } from "../../../packages/core/src/workflowGeometry.ts";
-import { isVoxelAir } from "./buildVoxelFaces.ts";
+import { isVoxelAir } from "./voxelFaces.ts";
 import { buildPositionKey } from "@voxel/workflow-kernel/buildInspection";
 
 type GuideIdentity = Pick<WorkflowGuide, "guideId" | "parentId">;

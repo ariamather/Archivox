@@ -2,7 +2,7 @@ import { CanvasTexture, DataTexture, FloatType, NearestFilter, RGBAFormat, SRGBC
 import {
   appendAtlasTiles, createAtlasLayout, resizeAtlasSlots, type AtlasLayout, type AtlasSlot,
 } from "../../../packages/core/src/renderProtocol.ts";
-import type { VoxelTileSpec } from "./buildVoxelFaces.ts";
+import type { VoxelTileSpec } from "./voxelFaces.ts";
 import { blockFaceColor } from "./blockColors";
 
 const patternSize = 16;
@@ -371,6 +371,18 @@ export class BuildTextures {
 
   /** IDs remain stable until resetLogical() even when the canvas or its sprite size grows. */
   resolveLogicalTile(spec: VoxelTileSpec) { return this.logicalAtlas.add(spec); }
+  logicalAtlasSnapshot() {
+    const atlas = this.logicalAtlas;
+    const layout = atlas.flush();
+    return { layout, texture: atlas.texture, lookup: atlas.lookup };
+  }
+  /** Base-level RGBA8 atlas and RGBA32F lookup, separate from mesh residency. */
+  get logicalTextureBytes() {
+    const atlas = this.logical;
+    if (!atlas) return 0;
+    const { textureWidth, textureHeight } = atlas.flush();
+    return textureWidth * textureHeight * 4 + (atlas.lookup.image.data?.byteLength ?? 0);
+  }
   get atlasLayout() { return this.logicalAtlas.flush(); }
   get atlasVersion() { return this.atlasLayout.atlasVersion; }
   get atlasCanvas() { this.logicalAtlas.flush(); return this.logicalAtlas.canvas; }

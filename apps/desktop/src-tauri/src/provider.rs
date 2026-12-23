@@ -8,9 +8,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
-use std::sync::Mutex;
+use std::sync::{atomic::{AtomicBool, Ordering}, Arc, Mutex};
 use std::time::{Duration, Instant};
-use tauri::{State, WebviewWindow};
+use tauri::{Manager, State, WebviewWindow};
 use tokio::sync::oneshot;
 
 const MAX_GENERATION: u64 = 9_007_199_254_740_991;
@@ -29,6 +29,7 @@ struct Pending {
     sender: Option<oneshot::Sender<()>>,
     receiver: Option<oneshot::Receiver<()>>,
     created: Instant,
+    cancelled: Arc<AtomicBool>,
 }
 
 impl Provider {
@@ -56,6 +57,7 @@ impl Provider {
                 sender: Some(sender),
                 receiver: Some(receiver),
                 created: Instant::now(),
+                cancelled: Arc::new(AtomicBool::new(false)),
             },
         );
         Ok(())
@@ -70,6 +72,11 @@ impl Provider {
             .ok_or_else(|| UNAVAILABLE.to_owned())
     }
 
+    fn event_cancellation(&self, key: &(String, String)) -> Result<Arc<AtomicBool>, String> {
+        self.requests.lock().map_err(|_| UNAVAILABLE)?.get(key).map(|pending| Arc::clone(&pending.cancelled))
+            .ok_or_else(|| UNAVAILABLE.to_owned())
+    }
+
     fn remove(&self, key: &(String, String)) {
         if let Ok(mut requests) = self.requests.lock() {
             requests.remove(key);
@@ -79,6 +86,7 @@ impl Provider {
     fn cancel(&self, key: &(String, String)) {
         if let Ok(mut requests) = self.requests.lock() {
             if let Some(pending) = requests.get_mut(key) {
+                pending.cancelled.store(true, Ordering::Release);
                 if pending.receiver.is_some() {
                     requests.remove(key);
                 } else {
@@ -220,7 +228,12 @@ pub(crate) fn provider_cancel(
     window: WebviewWindow,
     request_id: String,
 ) {
-    provider.cancel(&(window.label().to_owned(), request_id));
+    provider.cancel(&(window.label().to_owned(), request_id.clone()));
+    if window.label() == "main" {
+        if let Ok(document) = crate::library::agent_document(window.app_handle()) {
+            tauri::async_runtime::spawn_blocking(move || { let _ = document.provider_retire(&request_id); });
+        }
+    }
 }
 
 #[tauri::command]
@@ -237,16 +250,41 @@ pub(crate) async fn provider_propose(
     review_only: Option<bool>,
     allow_build_operations: Option<bool>,
     workflow: Option<WorkflowRequest>,
-) -> Result<ProviderResponse, String> {
+) -> Result<Value, String> {
+    let document = if window.label() == "main" { Some(crate::library::agent_document(window.app_handle())?) } else { None };
+    let context = if let Some(document) = document {
+        super::blocking(move || document.provider_context()).await?
+    } else { None };
+    let expires = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|_| UNAVAILABLE)?
+        .checked_add(request_timeout()).and_then(|time| i64::try_from(time.as_millis()).ok()).ok_or(UNAVAILABLE)?;
     let key = (window.label().to_owned(), request_id);
+    let cancelled = provider.event_cancellation(&key)?;
     let mut cancellation = provider.start(&key)?;
     let result = tokio::select! {
         biased;
         _ = &mut cancellation => Err(UNAVAILABLE.into()),
         proposal = propose(&base_url, &model, &task, selection, messages, allow_building_view.unwrap_or(false), review_only.unwrap_or(false), allow_build_operations.unwrap_or(false), workflow) => proposal,
     };
+    let reply = match result {
+        Ok(response) => serde_json::to_value(response).map_err(|_| BAD_REPLY.into()),
+        Err(error) => Err(error),
+    };
+    let reply = async {
+        let mut reply = reply?;
+        if let Some(context) = context {
+            let wire = reply.clone();
+            let request = key.1.clone();
+            let delivery = super::blocking(move || context.delivery(&request, &wire, expires, &cancelled));
+            let events = tokio::select! { biased;
+                _ = &mut cancellation => return Err(UNAVAILABLE.into()),
+                events = delivery => events?,
+            };
+            reply["desktopAgentEvents"] = events;
+        }
+        Ok(reply)
+    }.await;
     provider.remove(&key);
-    result
+    reply
 }
 
 fn is_block_id(id: &str) -> bool {

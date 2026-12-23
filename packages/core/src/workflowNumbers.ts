@@ -1,3 +1,5 @@
+export const maxPlotAxis = 768;
+
 export function finiteInRange(value: unknown, min: number, max: number): value is number {
   return typeof value === "number" && Number.isFinite(value) && value >= min && value <= max;
 }

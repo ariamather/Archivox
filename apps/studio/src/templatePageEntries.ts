@@ -1,5 +1,5 @@
 import { scenePageCoords, scenePageCoordsFromKey, scenePageKey, scenePageLocalIndex, scenePagePosition,
-  type Position, type ScenePageKey } from "../../../packages/core/src/index.ts";
+  type Position, type ScenePageCoords, type ScenePageKey } from "../../../packages/core/src/index.ts";
 
 export type TemplatePageEntries<Entry> = ReadonlyMap<ScenePageKey, ReadonlyMap<number, Entry>>;
 
@@ -9,6 +9,10 @@ function pageKey({ x, y, z }: Position) {
 
 export function templatePageEntry<Entry>(pages: TemplatePageEntries<Entry>, position: Position) {
   return pages.get(pageKey(position))?.get(scenePageLocalIndex(position.x, position.y, position.z));
+}
+
+export function templatePageEntryAt<Entry>(pages: TemplatePageEntries<Entry>, page: ScenePageCoords, index: number) {
+  return pages.get(scenePageKey(page))?.get(index);
 }
 
 export function* templatePagePositions(pages: TemplatePageEntries<unknown>) {
@@ -33,10 +37,10 @@ export function replaceTemplatePageEntries<Entry>(pages: TemplatePageEntries<Ent
   for (const [position, entry] of changes) {
     const key = pageKey(position);
     const index = scenePageLocalIndex(position.x, position.y, position.z);
-    const original = pages.get(key);
-    if (original?.get(index) === entry) continue;
     let page = edited.get(key);
-    if (!page) edited.set(key, page = new Map(original));
+    const current = page ?? pages.get(key);
+    if (current?.get(index) === entry) continue;
+    if (!page) edited.set(key, page = new Map(current));
     if (entry === undefined) page.delete(index);
     else page.set(index, entry);
   }

@@ -21,7 +21,8 @@ function authorize(call: ToolCall, leaf: ToolLeaf) {
   if (!call.local) return false;
   if (intent.kind === "workflowCreate") return leaf.id === "workflow.create";
   if (intent.kind === "confirm") return leaf.model.dispatch === "workspace";
-  if (intent.kind === "proposal") return leaf.effect === "stage";
+  if (intent.kind === "proposal") return leaf.effect === "stage" ||
+    leaf.id === "site.propose" && leaf.model.dispatch === "stage";
   return intent.profile === "workflow" || leaf.model.dispatch === "execute";
 }
 

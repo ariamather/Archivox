@@ -29,8 +29,8 @@ export async function activePalette(run: WorkflowRun, context: BuildContext, nod
   return input.palette;
 }
 
-function materialChoices(bindings: unknown, plan: Pick<SemanticPlan, "roles">) {
-  let source: Readonly<Record<string, unknown>> = starterMaterials;
+function materialChoices(bindings: unknown, plan: Pick<SemanticPlan, "roles">, defaults = starterMaterials) {
+  let source: Readonly<Record<string, unknown>> = defaults;
   if (bindings !== undefined) {
     source = record(bindings, "input.bindings");
     fields(source, plan.roles, "input.bindings");
@@ -57,7 +57,9 @@ export const paletteRunner: WorkflowRunner<"palette", WorkflowNodeId> = {
   prepare({ context, input, node, run }) {
     fields(input, ["bindings"]);
     const plan = palettePlan(run, node, input.bindings);
-    const bindings = materialChoices(input.bindings, plan);
+    const site = context.unitScope?.inputs?.palette;
+    const defaults = site && { ...starterMaterials,...Object.fromEntries(site.roles.map(r=>[r.roleId,r.state])) };
+    const bindings = materialChoices(input.bindings, plan, defaults);
     return async () => {
       const palette = await bindWorkflowPalette(plan, bindings, context.blockCatalog);
       return { artifact: { nodeId: node, palette } };

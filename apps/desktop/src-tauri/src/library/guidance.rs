@@ -1,11 +1,12 @@
-use super::{database_error, validate_id, Library, MAX_GENERATION};
-use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
+use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashSet};
 use std::sync::LazyLock;
-use tauri::State;
+
+mod live;
+pub(super) use live::{delete_project, install_schema, LiveAction};
 
 const MISSING: &str = "找不到已挂载 Skill 的对应版本，请重新挂载后保存。";
 const CONFLICT: &str = "节点配置已在其它窗口更改，请重新载入后再保存。";
@@ -146,39 +147,6 @@ struct Package<'a> {
 
 type Nodes = BTreeMap<String, Draft>;
 
-#[derive(Deserialize)]
-#[serde(
-    tag = "kind",
-    rename_all = "camelCase",
-    rename_all_fields = "camelCase",
-    deny_unknown_fields
-)]
-pub(crate) enum Request {
-    Read {
-        project_id: String,
-        #[serde(default = "include_library_by_default")]
-        include_library: bool,
-    },
-    SaveSkill {
-        skill: Skill,
-        caller: String,
-    },
-    DeleteSkill {
-        skill_id: String,
-        caller: String,
-    },
-    SaveNode {
-        project_id: String,
-        node_id: String,
-        draft: Draft,
-        expected_guidance_revision: u64,
-        caller: String,
-    },
-}
-
-fn include_library_by_default() -> bool {
-    true
-}
 
 fn user(caller: &str) -> Result<(), String> {
     if caller == "user" {
@@ -240,175 +208,55 @@ impl Pin {
         if builtin_by_id(&self.skill_id).is_none() {
             return Ok(None);
         }
-        builtin_by_hash(&self.content_hash)
-            .filter(|skill| skill.skill_id == self.skill_id && skill.name == self.name)
+        BUILTINS.iter().chain(HISTORICAL_BUILTINS.iter())
+            .find(|skill| skill.content_hash == self.content_hash && skill.skill_id == self.skill_id && skill.name == self.name)
             .map(Some)
             .ok_or_else(|| MISSING.into())
     }
 }
 
-fn stored_nodes(conn: &Connection, project_id: &str) -> Result<(i64, Nodes), String> {
-    let row: Option<(i64, String)> = conn
-        .query_row(
-            "SELECT revision, nodes FROM workflow_guidance_drafts WHERE project_id=?1",
-            [project_id],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .optional()
-        .map_err(database_error)?;
-    match row {
-        Some((rev, json)) => Ok((
-            rev,
-            serde_json::from_str(&json).map_err(|_| "节点配置记录损坏。")?,
-        )),
-        None => Ok((0, Nodes::new())),
-    }
-}
-
-fn load_blob(conn: &Connection, hash: &str) -> Result<Skill, String> {
-    if let Some(builtin) = builtin_by_hash(hash) {
-        return Ok(builtin.clone());
-    }
-    let raw: Option<String> = conn
-        .query_row(
-            "SELECT payload FROM workflow_guidance_blobs WHERE content_hash=?1",
-            [hash],
-            |r| r.get(0),
-        )
-        .optional()
-        .map_err(database_error)?;
-    let blob: Skill = serde_json::from_str(&raw.ok_or(MISSING)?).map_err(|_| MISSING)?;
-    if blob.content_hash != hash {
-        return Err(MISSING.into());
-    }
-    Ok(blob)
-}
-
-fn snapshot(conn: &Connection, project_id: &str, include_library: bool) -> Result<Value, String> {
-    validate_id(project_id)?;
-    let (revision, nodes) = stored_nodes(conn, project_id)?;
-    let mut blobs: BTreeMap<_, _> = BUILTINS
-        .iter()
-        .map(|skill| (skill.content_hash.clone(), skill.clone()))
-        .collect();
-    for pin in nodes.values().flat_map(|draft| &draft.skills) {
-        pin.builtin()?;
-        if !blobs.contains_key(&pin.content_hash) {
-            blobs.insert(
-                pin.content_hash.clone(),
-                load_blob(conn, &pin.content_hash)?,
-            );
-        }
-    }
-    let mut library = Vec::new();
-    if include_library {
-        library.extend(BUILTINS.iter().cloned());
-        let mut stmt = conn
-            .prepare("SELECT skill_id, content_hash FROM workflow_global_skills ORDER BY skill_id")
-            .map_err(database_error)?;
-        let rows = stmt
-            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
-            .map_err(database_error)?;
-        for row in rows {
-            let (id, hash) = row.map_err(database_error)?;
-            if !blobs.contains_key(&hash) {
-                blobs.insert(hash.clone(), load_blob(conn, &hash)?);
-            }
-            library.push(Skill {
-                skill_id: id,
-                ..blobs[&hash].clone()
-            });
-        }
-    }
-    Ok(json!({"guidanceRevision":revision, "nodes":nodes, "library":library, "blobs":blobs}))
-}
-
-fn save_skill(conn: &Connection, skill: &Skill) -> Result<Value, String> {
-    if builtin_by_id(&skill.skill_id).is_some() {
-        return Err(READ_ONLY.into());
-    }
-    skill.validate()?;
-    let (count, bytes): (i64, i64) = conn.query_row(
-        "SELECT count(*), coalesce(sum(content_bytes),0) FROM workflow_global_skills WHERE skill_id<>?1", [&skill.skill_id],
-        |r| Ok((r.get(0)?, r.get(1)?)),
-    ).map_err(database_error)?;
-    if count >= LIMITS.library_skills
-        || bytes + skill.content.len() as i64 > LIMITS.library_content_bytes
-    {
-        return Err("已达到 Skill 库数量或正文字节上限。".into());
-    }
-    let payload = json!(skill);
-    store_skill_body(conn, skill, &payload)?;
-    conn.execute(
-        "INSERT INTO workflow_global_skills VALUES (?1,?2,?3) ON CONFLICT(skill_id) DO UPDATE SET
-         content_hash=excluded.content_hash, content_bytes=excluded.content_bytes",
-        params![
-            skill.skill_id,
-            skill.content_hash,
-            skill.content.len() as i64
-        ],
-    )
-    .map_err(database_error)?;
-    conn.execute_batch(GC).map_err(database_error)?;
-    Ok(payload)
-}
-
-fn store_skill_body(conn: &Connection, skill: &Skill, payload: &Value) -> Result<(), String> {
-    let blob = match builtin_by_hash(&skill.content_hash) {
-        Some(builtin) => builtin.clone(),
-        None => {
-            let inserted = conn.execute(
-                "INSERT INTO workflow_guidance_blobs VALUES (?1,?2) ON CONFLICT(content_hash) DO NOTHING",
-                params![skill.content_hash, payload.to_string()],
-            ).map_err(database_error)?;
-            if inserted != 0 {
-                return Ok(());
-            }
-            load_blob(conn, &skill.content_hash)?
-        }
+pub(super) fn migration_skill(value: Option<&Value>, hash: &str) -> Result<Skill, String> {
+    let skill = if let Some(value) = value {
+        serde_json::from_value::<Skill>(value.clone()).map_err(|_| MISSING)?
+    } else {
+        builtin_by_hash(hash).ok_or(MISSING)?.clone()
     };
-    if blob.content != skill.content
-        || blob.description != skill.description
-        || blob.name != skill.name
-    {
-        return Err("Skill 正文校验失败。".into());
+    if skill.content_hash != hash { return Err(MISSING.into()); }
+    skill.validate()?;
+    Ok(skill)
+}
+
+pub(super) fn validate_migrated_skill_head(id: &str, hash: &str, length: i64, value: Option<&Value>) -> Result<(), String> {
+    if builtin_by_id(id).is_some() { return Err(READ_ONLY.into()); }
+    let mut skill = migration_skill(value, hash)?;
+    if i64::try_from(skill.content.len()).ok() != Some(length) { return Err(MISSING.into()); }
+    skill.skill_id = id.into();
+    skill.validate()
+}
+
+pub(super) fn verify_migrated_draft(nodes: &Value, load: impl Fn(&str) -> Result<Option<Value>, String>) -> Result<(), String> {
+    let nodes: Nodes = serde_json::from_value(nodes.clone()).map_err(|_| "节点配置记录损坏。")?;
+    for (node, draft) in &nodes {
+        validate_node_draft(node, draft, |pin| {
+            pin.builtin()?;
+            let body = load(&pin.content_hash)?;
+            let mut skill = migration_skill(body.as_ref(), &pin.content_hash)?;
+            if skill.name != pin.name { return Err(MISSING.into()); }
+            skill.skill_id.clone_from(&pin.skill_id);
+            skill.validate()?;
+            Ok(skill)
+        })?;
     }
     Ok(())
 }
 
-fn load_mountable_pin(conn: &Connection, nodes: &Nodes, pin: &Pin) -> Result<Skill, String> {
-    if let Some(builtin) = pin.builtin()? {
-        return Ok(builtin.clone());
-    }
-    let visible: bool = conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM workflow_global_skills WHERE skill_id=?1 AND content_hash=?2)",
-        params![pin.skill_id, pin.content_hash], |r| r.get(0),
-    ).map_err(database_error)?;
-    let already_pinned = nodes
-        .values()
-        .flat_map(|d| &d.skills)
-        .any(|p| p.skill_id == pin.skill_id && p.content_hash == pin.content_hash);
-    if !visible && !already_pinned {
-        return Err(MISSING.into());
-    }
-    let blob = load_blob(conn, &pin.content_hash)?;
-    if blob.name != pin.name {
-        return Err(MISSING.into());
-    }
-    let mounted = Skill {
-        skill_id: pin.skill_id.clone(),
-        ..blob
-    };
-    mounted.validate()?;
-    Ok(mounted)
-}
 
-fn validate_draft(
-    conn: &Connection,
-    nodes: &Nodes,
+fn validate_node_draft(
     node: &str,
     draft: &Draft,
+    mut load: impl FnMut(&Pin) -> Result<Skill, String>,
 ) -> Result<(), String> {
+    if !super::is_workflow_instance(node) { return Err("工作流节点无效。".into()); }
     if !text_valid(
         &draft.additional_instructions,
         LIMITS.instruction_bytes,
@@ -423,7 +271,7 @@ fn validate_draft(
         if !ids.insert(&pin.skill_id) {
             return Err(MISSING.into());
         }
-        skills.push(load_mountable_pin(conn, nodes, pin)?);
+        skills.push(load(pin)?);
     }
     let package = Package {
         additional_instructions: &draft.additional_instructions,
@@ -440,116 +288,4 @@ fn validate_draft(
     Ok(())
 }
 
-fn save_node(
-    conn: &Connection,
-    project: &str,
-    node: &str,
-    draft: Draft,
-    expected: u64,
-) -> Result<Value, String> {
-    validate_id(project)?;
-    if !super::is_workflow_instance(node) {
-        return Err("工作流节点无效。".into());
-    }
-    let exists: bool = conn
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM project_heads WHERE id=?1)",
-            [project],
-            |r| r.get(0),
-        )
-        .map_err(database_error)?;
-    if !exists {
-        return Err("工程不存在。".into());
-    }
-    let (revision, mut nodes) = stored_nodes(conn, project)?;
-    if expected >= MAX_GENERATION || revision != expected as i64 {
-        return Err(CONFLICT.into());
-    }
 
-    validate_draft(conn, &nodes, node, &draft)?;
-    nodes.insert(node.into(), draft);
-    conn.execute("INSERT INTO workflow_guidance_drafts VALUES (?1,?2,?3) ON CONFLICT(project_id) DO UPDATE SET
-        revision=excluded.revision, nodes=excluded.nodes", params![project, revision+1, json!(nodes).to_string()]).map_err(database_error)?;
-    let builtin_ids = json!(BUILTINS
-        .iter()
-        .map(|skill| &skill.skill_id)
-        .collect::<Vec<_>>());
-    let pins: i64 = conn
-        .query_row(
-            "SELECT count(DISTINCT json_extract(pin.value, '$.contentHash'))
-             FROM workflow_guidance_drafts d, json_each(d.nodes) node, json_each(node.value, '$.skills') pin
-             WHERE json_extract(pin.value, '$.skillId') NOT IN (SELECT value FROM json_each(?1))",
-            [builtin_ids.to_string()],
-            |r| r.get(0),
-        )
-        .map_err(database_error)?;
-    if pins > LIMITS.pinned_skill_versions {
-        return Err("已达到工程挂载版本上限，请先卸载不用的 Skill。".into());
-    }
-    conn.execute_batch(GC).map_err(database_error)?;
-    Ok(json!(revision + 1))
-}
-
-impl Library {
-    pub(super) fn guidance(&self, request: Request) -> Result<Value, String> {
-        let mut conn = self.connection().map_err(database_error)?;
-        let mode = if matches!(request, Request::Read { .. }) {
-            TransactionBehavior::Deferred
-        } else {
-            TransactionBehavior::Immediate
-        };
-        let tx = conn
-            .transaction_with_behavior(mode)
-            .map_err(database_error)?;
-        let result = match request {
-            Request::Read {
-                project_id,
-                include_library,
-            } => snapshot(&tx, &project_id, include_library)?,
-            Request::SaveSkill { caller, skill } => {
-                user(&caller)?;
-                save_skill(&tx, &skill)?
-            }
-            Request::DeleteSkill { caller, skill_id } => {
-                user(&caller)?;
-                if builtin_by_id(&skill_id).is_some() {
-                    return Err(READ_ONLY.into());
-                }
-                tx.execute(
-                    "DELETE FROM workflow_global_skills WHERE skill_id=?1",
-                    [skill_id],
-                )
-                .map_err(database_error)?;
-                tx.execute_batch(GC).map_err(database_error)?;
-                Value::Null
-            }
-            Request::SaveNode {
-                caller,
-                project_id,
-                node_id,
-                draft,
-                expected_guidance_revision,
-            } => {
-                user(&caller)?;
-                save_node(
-                    &tx,
-                    &project_id,
-                    &node_id,
-                    draft,
-                    expected_guidance_revision,
-                )?
-            }
-        };
-        tx.commit().map_err(database_error)?;
-        Ok(result)
-    }
-}
-
-#[tauri::command]
-pub(crate) async fn library_guidance(
-    library: State<'_, Library>,
-    request: Request,
-) -> Result<Value, String> {
-    let library = library.inner().clone();
-    crate::blocking(move || library.guidance(request)).await
-}

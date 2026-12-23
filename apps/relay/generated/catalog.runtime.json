@@ -1,5 +1,5 @@
 {
-  "sourceSha256": "623de42ecf9821734437ba3282389558e9a6b73e95a575db29c1efdf5e14a537",
+  "sourceSha256": "2f6fe2ece1594924420d01de1091892644ee8706f7b6046f4d5118cb181c2225",
   "version": 2,
   "tools": [
     {
@@ -3232,7 +3232,7 @@
             },
             "size": {
               "type": "object",
-              "description": "Plot dimensions in blocks. The product must be at most 67,108,864.",
+              "description": "Blank plot dimensions in blocks. Defaults to 100 per axis. Positive growth is enabled.",
               "properties": {
                 "width": {
                   "type": "integer",
@@ -3478,22 +3478,19 @@
           "properties": {
             "size": {
               "type": "object",
-              "description": "Plot dimensions in blocks. The product must be at most 67,108,864.",
+              "description": "Retain or shrink an existing oversized axis. Other axes support up to 768 blocks.",
               "properties": {
                 "width": {
                   "type": "integer",
-                  "minimum": 1,
-                  "maximum": 768
+                  "minimum": 1
                 },
                 "height": {
                   "type": "integer",
-                  "minimum": 1,
-                  "maximum": 768
+                  "minimum": 1
                 },
                 "length": {
                   "type": "integer",
-                  "minimum": 1,
-                  "maximum": 768
+                  "minimum": 1
                 }
               },
               "required": [
@@ -3642,13 +3639,14 @@
         "action": "export"
       },
       "example": {
-        "format": "json",
+        "format": "voxelproj",
+        "mode": "current",
         "revision": 0
       },
       "group": "project",
       "result": {
         "kind": "file",
-        "summary": "Format, size and download disposition or encoded file."
+        "summary": "Project package metadata includes a suggested or delivered basename, mode, source revision, bytes, SHA-256, delivery status, exact omissions and warnings. The package bytes are never returned to the model. Other formats return their file metadata and, when available, encoded content."
       },
       "inputBudget": 131072,
       "resultBudget": 134217728,
@@ -3673,7 +3671,7 @@
       ],
       "wire": {
         "name": "domain_call",
-        "description": "Export the saved build in a supported Java, Bedrock, or JSON format with optional file download.",
+        "description": "Export the saved build as a blueprint or a .voxelproj project package. A project package defaults to full history and redo. Full export never falls back to current. Explicit current exports only the checked-out state and reports what was omitted. Omit download (or pass false) to measure a package without saving it. Downloads require an opId.",
         "inputSchema": {
           "type": "object",
           "properties": {
@@ -3685,7 +3683,16 @@
                 "schem",
                 "litematic",
                 "mcpack",
-                "mcstructure"
+                "mcstructure",
+                "nbt",
+                "voxelproj"
+              ]
+            },
+            "mode": {
+              "type": "string",
+              "enum": [
+                "full",
+                "current"
               ]
             },
             "version": {
@@ -3719,6 +3726,13 @@
             "opId": {
               "type": "string",
               "pattern": "^[A-Za-z0-9._:-]{1,128}$"
+            },
+            "box": {
+              "type": "string",
+              "enum": [
+                "tight",
+                "declared"
+              ]
             }
           },
           "required": [
@@ -3756,6 +3770,54 @@
                       {
                         "required": [
                           "opId"
+                        ]
+                      }
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "anyOf": [
+                {
+                  "properties": {
+                    "format": {
+                      "const": "voxelproj"
+                    }
+                  },
+                  "not": {
+                    "anyOf": [
+                      {
+                        "required": [
+                          "version"
+                        ]
+                      },
+                      {
+                        "required": [
+                          "clearVolume"
+                        ]
+                      },
+                      {
+                        "required": [
+                          "box"
+                        ]
+                      }
+                    ]
+                  }
+                },
+                {
+                  "not": {
+                    "anyOf": [
+                      {
+                        "properties": {
+                          "format": {
+                            "const": "voxelproj"
+                          }
+                        }
+                      },
+                      {
+                        "required": [
+                          "mode"
                         ]
                       }
                     ]
@@ -8345,6 +8407,813 @@
         }
       }
     },
+    "site.list": {
+      "id": "site.list",
+      "handlerKey": "site.list",
+      "exposure": {
+        "kind": "domain",
+        "domain": "site",
+        "action": "list"
+      },
+      "example": {},
+      "group": "site",
+      "inputBudget": 16384,
+      "resultBudget": 524288,
+      "effect": "read",
+      "parallel": true,
+      "result": {
+        "kind": "json",
+        "summary": "Site summaries, a pagination cursor when more results exist, and the active Site or null."
+      },
+      "model": {},
+      "wire": {
+        "name": "domain_call",
+        "description": "List local Sites by ID, including the active Site for this window. Continue with nextAfter.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "after": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            },
+            "limit": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 64
+            }
+          },
+          "required": [],
+          "additionalProperties": false
+        }
+      }
+    },
+    "site.create": {
+      "id": "site.create",
+      "handlerKey": "site.create",
+      "exposure": {
+        "kind": "domain",
+        "domain": "site",
+        "action": "create"
+      },
+      "example": {
+        "name": "North Campus",
+        "opId": "new-site-1",
+        "guards": {
+          "projectId": "home",
+          "revision": 1,
+          "contextRevision": 0
+        }
+      },
+      "group": "site",
+      "inputBudget": 16384,
+      "resultBudget": 524288,
+      "effect": "durable",
+      "parallel": false,
+      "result": {
+        "kind": "json",
+        "summary": "Site summary, current activation, and a durable receipt for the original project."
+      },
+      "model": {},
+      "retry": "Call edit_receipt with the original opId, or retry the exact same arguments with the same opId.",
+      "wire": {
+        "name": "domain_call",
+        "description": "Create and open an empty named Site on flat terrain. Get project guards from scene_state and keep the same opId on retry.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 80
+            },
+            "opId": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9._:-]{1,128}$"
+            },
+            "guards": {
+              "type": "object",
+              "properties": {
+                "projectId": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 80
+                },
+                "revision": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "contextRevision": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              },
+              "required": [
+                "projectId",
+                "revision",
+                "contextRevision"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "name",
+            "opId",
+            "guards"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    "site.open": {
+      "id": "site.open",
+      "handlerKey": "site.open",
+      "exposure": {
+        "kind": "domain",
+        "domain": "site",
+        "action": "open"
+      },
+      "example": {
+        "id": "north-campus",
+        "opId": "open-site-1",
+        "guards": {
+          "projectId": "home",
+          "revision": 1,
+          "contextRevision": 0
+        }
+      },
+      "group": "site",
+      "inputBudget": 16384,
+      "resultBudget": 524288,
+      "effect": "session",
+      "parallel": false,
+      "result": {
+        "kind": "json",
+        "summary": "Site summary, current activation, and a session receipt."
+      },
+      "model": {},
+      "wire": {
+        "name": "domain_call",
+        "description": "Open a local Site by its complete ID. Get project guards from scene_state.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            },
+            "opId": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9._:-]{1,128}$"
+            },
+            "guards": {
+              "type": "object",
+              "properties": {
+                "projectId": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 80
+                },
+                "revision": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "contextRevision": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              },
+              "required": [
+                "projectId",
+                "revision",
+                "contextRevision"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "id",
+            "opId",
+            "guards"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    "site.tree": {
+      "id": "site.tree",
+      "handlerKey": "site.tree",
+      "exposure": {
+        "kind": "domain",
+        "domain": "site",
+        "action": "tree"
+      },
+      "example": {},
+      "group": "site",
+      "inputBudget": 16384,
+      "resultBudget": 524288,
+      "effect": "read",
+      "parallel": true,
+      "result": {
+        "kind": "json"
+      },
+      "model": {
+        "dispatch": "execute",
+        "general": 55,
+        "workflow": 14
+      },
+      "wire": {
+        "name": "domain_call",
+        "description": "Browse the confirmed Site tree. Expand a node ID with depth 0–2 and continue with the returned cursor.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "path": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1024
+            },
+            "depth": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 2
+            },
+            "cursor": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          "required": [],
+          "additionalProperties": false
+        }
+      }
+    },
+    "site.inspect": {
+      "id": "site.inspect",
+      "handlerKey": "site.inspect",
+      "exposure": {
+        "kind": "domain",
+        "domain": "site",
+        "action": "inspect"
+      },
+      "example": {
+        "id": "castle"
+      },
+      "group": "site",
+      "inputBudget": 16384,
+      "resultBudget": 524288,
+      "effect": "read",
+      "parallel": true,
+      "result": {
+        "kind": "json"
+      },
+      "model": {
+        "dispatch": "execute",
+        "general": 56,
+        "workflow": 15
+      },
+      "wire": {
+        "name": "domain_call",
+        "description": "Read one Site node and its current revisions. Inspect the Site ID for its layout or a Unit ID for its local contract.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1024
+            }
+          },
+          "required": [
+            "id"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    "site.sample": {
+      "id": "site.sample",
+      "handlerKey": "site.sample",
+      "exposure": {
+        "kind": "domain",
+        "domain": "site",
+        "action": "sample"
+      },
+      "example": {
+        "target": "gate",
+        "view": "blocks",
+        "layer": "context"
+      },
+      "group": "site",
+      "inputBudget": 16384,
+      "resultBudget": 524288,
+      "effect": "read",
+      "parallel": true,
+      "result": {
+        "kind": "json"
+      },
+      "model": {
+        "dispatch": "execute",
+        "general": 57,
+        "workflow": 16,
+        "largeResult": true
+      },
+      "wire": {
+        "name": "domain_call",
+        "description": "Read exact voxels in Site world coordinates. In self mode a world box uses the focused Unit, or specify unitId. Top is at most 64×64, slice is one Y level, and blocks returns pages of at most 1024.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "target": {
+              "oneOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 1024
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "min": {
+                      "type": "array",
+                      "minItems": 3,
+                      "maxItems": 3,
+                      "items": {
+                        "type": "integer"
+                      }
+                    },
+                    "max": {
+                      "type": "array",
+                      "minItems": 3,
+                      "maxItems": 3,
+                      "items": {
+                        "type": "integer"
+                      }
+                    }
+                  },
+                  "required": [
+                    "min",
+                    "max"
+                  ],
+                  "additionalProperties": false
+                }
+              ]
+            },
+            "view": {
+              "enum": [
+                "summary",
+                "top",
+                "slice",
+                "blocks"
+              ]
+            },
+            "layer": {
+              "enum": [
+                "self",
+                "context"
+              ]
+            },
+            "unitId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1024
+            },
+            "y": {
+              "type": "integer"
+            },
+            "cursor": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "target",
+            "view",
+            "layer"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    "site.render": {
+      "id": "site.render",
+      "handlerKey": "site.render",
+      "exposure": {
+        "kind": "domain",
+        "domain": "site",
+        "action": "render"
+      },
+      "example": {
+        "target": "gate",
+        "views": [
+          "isometric",
+          "front"
+        ]
+      },
+      "group": "site",
+      "inputBudget": 16384,
+      "resultBudget": 12845056,
+      "effect": "read",
+      "parallel": true,
+      "result": {
+        "kind": "images",
+        "mimes": [
+          "image/png"
+        ],
+        "count": 3,
+        "imageLimit": "imageBytes",
+        "metadataLimit": "workflowMetadataBytes"
+      },
+      "model": {
+        "dispatch": "execute",
+        "general": 58,
+        "workflow": 17
+      },
+      "timeout": "long",
+      "wire": {
+        "name": "domain_call",
+        "description": "Render one to three exact views of a node or world box. Named elevation cameras and world-space eye/target pairs are supported. Reduce the target bounds if exact pages exceed the render budget.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "target": {
+              "oneOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 1024
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "min": {
+                      "type": "array",
+                      "minItems": 3,
+                      "maxItems": 3,
+                      "items": {
+                        "type": "integer"
+                      }
+                    },
+                    "max": {
+                      "type": "array",
+                      "minItems": 3,
+                      "maxItems": 3,
+                      "items": {
+                        "type": "integer"
+                      }
+                    }
+                  },
+                  "required": [
+                    "min",
+                    "max"
+                  ],
+                  "additionalProperties": false
+                }
+              ]
+            },
+            "views": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 3,
+              "items": {
+                "oneOf": [
+                  {
+                    "enum": [
+                      "isometric",
+                      "front",
+                      "back",
+                      "left",
+                      "right",
+                      "top"
+                    ]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "eye": {
+                        "type": "array",
+                        "minItems": 3,
+                        "maxItems": 3,
+                        "items": {
+                          "type": "number",
+                          "minimum": -9007199254740991,
+                          "maximum": 9007199254740991
+                        }
+                      },
+                      "target": {
+                        "type": "array",
+                        "minItems": 3,
+                        "maxItems": 3,
+                        "items": {
+                          "type": "number",
+                          "minimum": -9007199254740991,
+                          "maximum": 9007199254740991
+                        }
+                      }
+                    },
+                    "required": [
+                      "eye",
+                      "target"
+                    ],
+                    "additionalProperties": false
+                  }
+                ]
+              }
+            }
+          },
+          "required": [
+            "target",
+            "views"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    "site.propose": {
+      "id": "site.propose",
+      "handlerKey": "site.propose",
+      "exposure": {
+        "kind": "domain",
+        "domain": "site",
+        "action": "propose"
+      },
+      "example": {
+        "opId": "layout-1",
+        "siteRev": 0,
+        "plan": {
+          "format": "voxel-site",
+          "version": 1,
+          "id": "castle",
+          "terrain": {
+            "base": {
+              "kind": "flat",
+              "preset": "raised63"
+            },
+            "ops": []
+          },
+          "style": {},
+          "parcels": [],
+          "units": [
+            {
+              "id": "hall",
+              "name": "Hall",
+              "kind": "building",
+              "projectId": "castle-hall",
+              "origin": [
+                0,
+                64,
+                0
+              ],
+              "territory": [
+                {
+                  "min": [
+                    0,
+                    64,
+                    0
+                  ],
+                  "max": [
+                    15,
+                    79,
+                    15
+                  ]
+                }
+              ],
+              "air": "keep"
+            }
+          ],
+          "instances": [],
+          "ports": [],
+          "links": [],
+          "keepouts": [],
+          "kits": []
+        }
+      },
+      "group": "site",
+      "inputBudget": 98304,
+      "resultBudget": 524288,
+      "effect": "durable",
+      "parallel": false,
+      "result": {
+        "kind": "json"
+      },
+      "model": {
+        "dispatch": "stage",
+        "general": 59
+      },
+      "timeout": "long",
+      "wire": {
+        "name": "domain_call",
+        "description": "Submit a complete SiteManifest with the current siteRev and a stable opId. MCP saves directly by default. When manual layout approval is enabled in Studio, the result is staged and the user must approve it. Reuse the same opId and arguments to check a retry. Inspect the Site node for its full manifest and use focus_unit after a saved, active result. Port contracts are derived from declarations.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "opId": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9._:-]{1,128}$"
+            },
+            "siteRev": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "plan": {
+              "type": "object",
+              "additionalProperties": {}
+            }
+          },
+          "required": [
+            "opId",
+            "siteRev",
+            "plan"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    "site.focus_unit": {
+      "id": "site.focus_unit",
+      "handlerKey": "site.focus_unit",
+      "exposure": {
+        "kind": "domain",
+        "domain": "site",
+        "action": "focus_unit"
+      },
+      "example": {
+        "siteId": "north",
+        "unitId": "hall",
+        "siteRev": 1,
+        "guards": {
+          "projectId": "home",
+          "revision": 8,
+          "contextRevision": 4
+        },
+        "opId": "north-hall-enter-1"
+      },
+      "group": "site",
+      "inputBudget": 16384,
+      "resultBudget": 524288,
+      "effect": "durable",
+      "parallel": false,
+      "result": {
+        "kind": "json"
+      },
+      "model": {},
+      "retry": "Check edit_receipt. Retry with the original arguments and opId. A replay never switches projects.",
+      "projectSwitch": true,
+      "timeout": "long",
+      "wire": {
+        "name": "domain_call",
+        "description": "Focus a unit from a saved Site layout using the current project guards and Site revision. After propose returns staged:false and active:true, use its revision directly. For staged proposals, wait for approval and read the saved revision.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "siteId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            },
+            "unitId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            "siteRev": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "guards": {
+              "type": "object",
+              "properties": {
+                "projectId": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 80
+                },
+                "revision": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "contextRevision": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              },
+              "required": [
+                "projectId",
+                "revision",
+                "contextRevision"
+              ],
+              "additionalProperties": false
+            },
+            "opId": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9._:-]{1,128}$"
+            }
+          },
+          "required": [
+            "siteId",
+            "unitId",
+            "siteRev",
+            "guards",
+            "opId"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    "site.unfocus_unit": {
+      "id": "site.unfocus_unit",
+      "handlerKey": "site.unfocus_unit",
+      "exposure": {
+        "kind": "domain",
+        "domain": "site",
+        "action": "unfocus_unit"
+      },
+      "example": {
+        "siteId": "north",
+        "unitId": "hall",
+        "siteRev": 3,
+        "guards": {
+          "projectId": "local-hall",
+          "revision": 2,
+          "contextRevision": 7
+        },
+        "opId": "north-hall-leave-1"
+      },
+      "group": "site",
+      "inputBudget": 16384,
+      "resultBudget": 524288,
+      "effect": "durable",
+      "parallel": false,
+      "result": {
+        "kind": "json"
+      },
+      "model": {},
+      "retry": "Check edit_receipt. Retry with the original arguments and opId. A replay never switches projects.",
+      "timeout": "long",
+      "wire": {
+        "name": "domain_call",
+        "description": "End an active Site unit association and retain the local project. Uses current project guards and Site revision.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "siteId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            },
+            "unitId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            "siteRev": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "guards": {
+              "type": "object",
+              "properties": {
+                "projectId": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 80
+                },
+                "revision": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "contextRevision": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              },
+              "required": [
+                "projectId",
+                "revision",
+                "contextRevision"
+              ],
+              "additionalProperties": false
+            },
+            "opId": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9._:-]{1,128}$"
+            }
+          },
+          "required": [
+            "siteId",
+            "unitId",
+            "siteRev",
+            "guards",
+            "opId"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
     "domain_describe": {
       "id": "domain_describe",
       "handlerKey": "domain_describe",
@@ -8480,7 +9349,8 @@
     "project": "Manage and resize local projects, export files, and access uploads and import candidates.",
     "history": "Read the change log and move its undo or redo cursor.",
     "inbox": "Read requests and send collaboration updates.",
-    "workflow": "Inspect and advance authorized modular construction workflows. Active run, explicit graph and strict policy take precedence. Free routes: photo_replica for photo match, imported_fitout for an existing shell, whole_build for complete walkable construction, shell_then_interior for explicitly locking the shell first. Direct exterior or open aesthetic previews use edit tools. Chain write receipts; get on recovery or for details."
+    "workflow": "Inspect and advance authorized modular construction workflows. Active run, explicit graph and strict policy take precedence. Free routes: photo_replica for photo match, imported_fitout for an existing shell, whole_build for complete walkable construction, shell_then_interior for explicitly locking the shell first. Direct exterior or open aesthetic previews use edit tools. Chain write receipts; get on recovery or for details.",
+    "site": "List, create, and open local Sites, browse their confirmed layout, and save a complete layout or submit it for optional approval in Studio."
   },
   "wireGroups": {
     "scene_state": [

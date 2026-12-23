@@ -9,6 +9,8 @@ import type { ExecutionRow } from "./workflowExecutionStorage.ts";
 import type { ConfirmedReadSnapshot } from "./project/confirmedRead.ts";
 import { perf } from "./perf.ts";
 import { projectCapacity } from "./project/capacity.ts";
+import { projectDocumentScope, type ProjectLiveScope } from "./projectStore/scope.ts";
+import { inspectionGeometryRows, usesInspectionOverlay } from "./workflowInspectionOverlay.ts";
 
 const unavailable = () => editError("workflow_candidate_unavailable",
   "This candidate is unavailable in the active workflow. Read workflow.get for the current candidate, or use the committed revision.");
@@ -26,11 +28,14 @@ async function buildOverlay(pin: ReadPin, row: ExecutionRow, id: unknown, signal
   assertWorkflowBuildShellReceipt(row, scope.shell);
   verifyConstructionScope(context, snapshot.workflowState, candidate, scope.plot);
   const scene = candidatePageScene(snapshot.pageScene, candidate.changes, snapshot.pageScene.query.token, signal);
-  const changes = candidate.changes.length;
+  const { bounds, blockCount } = scene.pageRoot;
+  const occupiedVolume = bounds ? (bounds.maxX - bounds.minX + 1) * (bounds.maxY - bounds.minY + 1) *
+    (bounds.maxZ - bounds.minZ + 1) : 0;
+  const baseRows = snapshot.pageRoot.blockCount, changes = candidate.changes.length;
+  const spans = candidate.ownership.reduce((n, p) => n + p.spans.length, 0);
+  const inspectionRows = usesInspectionOverlay(baseRows, changes, spans) ? inspectionGeometryRows(scene.pageRoot, snapshot.size, signal) : undefined;
   const capacity = projectCapacity({ size: snapshot.size, expandable: snapshot.head.summary.expandable,
-    live: scene.query.blockCount, baseRows: snapshot.pageRoot.blockCount, changes,
-    spans: candidate.ownership.reduce((n, p) => n + p.spans.length, 0), full: {
-      rows: snapshot.selectedUsage.rows + changes, steps: snapshot.selectedUsage.steps + 1 }, current: {} });
+    live: blockCount, baseRows, changes, spans, inspectionRows, occupiedVolume, entities: blockCount === 0 ? 0 : undefined });
   perf?.count("workflowCandidateOverlays");
   return { scene, capacity, size: snapshot.size, parts: snapshot.parts, regions: snapshot.regions,
     binding: { candidateId: candidate.candidateId, runId: row.run.runId, revision: snapshot.head.generation } };
@@ -51,8 +56,14 @@ export class WorkflowCandidateRead {
   private cached?: { row: ExecutionRow; base: ConfirmedReadSnapshot["pageScene"]; matches: ReturnType<typeof matchPresentation>; value: Overlay };
   private rows = new WorkflowReadRows();
 
-  refresh(projectId: string) { return this.rows.refresh(projectId); }
-  row(snapshot: ConfirmedReadSnapshot) { return this.rows.matching(snapshot, changed); }
+  constructor(private readonly sessionSignal: AbortSignal) {}
+
+  scope(verifyCurrent: () => void, signal?: AbortSignal): ProjectLiveScope {
+    return projectDocumentScope({ verifyCurrent, signal: signal ? AbortSignal.any([this.sessionSignal, signal]) : this.sessionSignal });
+  }
+
+  refresh(projectId: string, scope: ProjectLiveScope) { return this.rows.refresh(projectId, scope); }
+  row(snapshot: ConfirmedReadSnapshot, scope: ProjectLiveScope) { return this.rows.matching(snapshot, scope, changed); }
 
   present(snapshot: ConfirmedReadSnapshot, presentation: Presentation) {
     const hit = this.cached;
@@ -61,7 +72,8 @@ export class WorkflowCandidateRead {
 
   async acquire(pin: ReadPin, id: unknown, signal?: AbortSignal) {
     const { snapshot } = pin;
-    const row = await this.row(snapshot);
+    const readScope = this.scope(pin.verify, signal);
+    const row = await this.row(snapshot, readScope);
     pin.verify();
     if (!row) throw unavailable();
     const { runVersion } = row.run;
@@ -71,14 +83,16 @@ export class WorkflowCandidateRead {
     };
     const stale = invalidate(changed);
     const verify = () => pin.verifyRow(row, stale);
-    const durable = () => verifyPublishedRun(snapshot.head, runVersion, verify, stale);
-    await verifyPublishedRun(snapshot.head, runVersion, verify, invalidate(unavailable));
+    const scope = { ...readScope, verifyCurrent: verify };
+    const durable = () => verifyPublishedRun(snapshot.head, runVersion, scope, stale);
+    await verifyPublishedRun(snapshot.head, runVersion, scope, invalidate(unavailable));
     const hit = this.cached;
     if (hit?.row === row && hit.base === snapshot.pageScene && hit.matches(pin) &&
         hit.value.binding.candidateId === id) return { ...hit.value, durable, verify };
     let value: Overlay;
-    try { value = await buildOverlay(pin, row, id, signal); }
-    catch { signal?.throwIfAborted(); throw unavailable(); }
+    try { value = await buildOverlay(pin, row, id, scope.signal); }
+    catch { scope.signal.throwIfAborted(); throw unavailable(); }
+    scope.signal.throwIfAborted();
     verify();
     this.cached = { row, base: snapshot.pageScene, matches: matchPresentation(pin), value };
     return { ...value, durable, verify };
@@ -86,10 +100,10 @@ export class WorkflowCandidateRead {
 }
 
 const sessions = new WeakMap<object, WorkflowCandidateRead>();
-export function sessionCandidateRead(session: object) {
+export function sessionCandidateRead(session: { signal: AbortSignal }) {
   let reader = sessions.get(session);
   if (!reader) {
-    reader = new WorkflowCandidateRead();
+    reader = new WorkflowCandidateRead(session.signal);
     sessions.set(session, reader);
   }
   return reader;

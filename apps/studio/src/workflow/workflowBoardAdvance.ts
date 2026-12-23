@@ -1,4 +1,6 @@
 import type { WorkflowRun } from "../../../../packages/core/src/workflow.ts";
+import { readWorkflowReadStamp } from "../libraryStorage.ts";
+import { checkProjectLiveScope } from "../projectStore/scope.ts";
 import { advanceWorkflow, workflowAdvanceTransport, type WorkflowAdvanceBinding, type WorkflowAdvanceResult, type WorkflowInputResolver, type WorkflowInputRequest } from "../workflowAdvance.ts";
 import { prepareReplicationReferenceInput } from "../workflowReplicationInputs.ts";
 import { readWorkflowReferenceAssets } from "../workflowReferenceStorage.ts";
@@ -15,12 +17,13 @@ export type BoardReferenceDraft = {
 };
 
 async function resolveBoardReference(request: WorkflowInputRequest, signal: AbortSignal, draft: BoardReferenceDraft | undefined,
-  resolveModelInput?: WorkflowInputResolver): ReturnType<WorkflowInputResolver> {
+  bindReadScope: WorkflowBoardActions["bindReadScope"], resolveModelInput?: WorkflowInputResolver): ReturnType<WorkflowInputResolver> {
   const command = request.commands.find(entry => entry.action === "configure" && entry.operation === "reference");
   if (!command) return;
   const { expectedProjectId, expectedRevision, expectedRunVersion, runId } = request.binding;
+  const scope = bindReadScope(signal);
   const all = await readWorkflowReferenceAssets({ projectId: expectedProjectId, expectedGeneration: expectedRevision,
-    expectedWorkflow: { runId, runVersion: expectedRunVersion } }, () => signal.throwIfAborted());
+    expectedWorkflow: { runId, runVersion: expectedRunVersion } }, scope);
   const form = draft?.nodeId === command.nodeId ? draft : undefined;
   if (form?.unfinished) return { message: "请先完成或取消参考照片校准。" };
   const assets = form ? all.filter(asset => form.assetIds.includes(asset.refId)) : all;
@@ -31,7 +34,13 @@ async function resolveBoardReference(request: WorkflowInputRequest, signal: Abor
   // The model can propose a checklist for an unedited batch. Prepared selections and calibration take precedence.
   if (strict && !form?.authored) {
     const resolved = await resolveModelInput?.({ ...request, defaultInput: undefined }, signal);
+    checkProjectLiveScope(scope);
     if (resolved && !("message" in resolved)) {
+      const current = await readWorkflowReadStamp(expectedProjectId, scope);
+      checkProjectLiveScope(scope);
+      if (current?.head.generation !== expectedRevision || current.runVersion !== expectedRunVersion) {
+        throw Object.assign(new Error("工作流已改变，请重新读取进度后再推进。"), { code: "workflow_conflict" });
+      }
       const pack = resolved.input.pack as { references?: { refId?: string }[] } | undefined;
       const allowed = new Set(assets.map(asset => asset.refId));
       if (Array.isArray(pack?.references) && pack.references.length === allowed.size &&
@@ -52,10 +61,10 @@ function matchesPrepared(binding: WorkflowAdvanceBinding, initial: WorkflowRun) 
 
 export function bindWorkflowBoardAdvance(actions: WorkflowBoardActions) {
   return { transport: workflowAdvanceTransport(actions.call, "user", actions.readAdvanceScope),
-    resolveModelInput: actions.readModelInput() };
+    bindReadScope: actions.bindReadScope, resolveModelInput: actions.readModelInput() };
 }
 
-export function driveWorkflowBoard({ transport, resolveModelInput }: ReturnType<typeof bindWorkflowBoardAdvance>,
+export function driveWorkflowBoard({ transport, bindReadScope, resolveModelInput }: ReturnType<typeof bindWorkflowBoardAdvance>,
   initial: WorkflowRun, signal: AbortSignal, prepared?: BoardPreparedInput, reference?: BoardReferenceDraft) {
   let firstRead = true;
   return advanceWorkflow({
@@ -74,7 +83,7 @@ export function driveWorkflowBoard({ transport, resolveModelInput }: ReturnType<
     async resolveInput(request, signal) {
       const execute = request.commands.find(command => command.action === "execute" && command.nodeId === prepared?.nodeId);
       if (prepared && execute && matchesPrepared(request.binding, initial)) return { command: execute, input: prepared.input };
-      const referenceInput = await resolveBoardReference(request, signal, reference, resolveModelInput);
+      const referenceInput = await resolveBoardReference(request, signal, reference, bindReadScope, resolveModelInput);
       if (referenceInput || request.defaultInput) return referenceInput;
       return resolveModelInput?.(request, signal);
     },

@@ -19,6 +19,7 @@ import { awaitCapture } from "./agentCapture";
 import { perf } from "./perf.ts";
 import { createPageScene, type PageScene } from "./projectSceneProjection.ts";
 import { prepareQueryTemplates, useTemplateAppearances } from "./templateAppearances.ts";
+import { cameraSession } from "./buildCamera";
 import { useBuildCamera } from "./useBuildCamera";
 import type { Tool } from "./Canvas";
 import type { Size } from "./scene";
@@ -38,6 +39,7 @@ export type AgentViewportCapture = { current: null | ((signal?: AbortSignal, pin
 export type AgentViewportNavigation = { current: null | ((command: AgentNavigationCommand) => void) };
 
 type ViewportScene = {
+  siteLod?: BuildSceneOptions["siteLod"];
   page: PageScene;
   size: Size;
   filter: FilterSpec;
@@ -45,6 +47,7 @@ type ViewportScene = {
 };
 
 export type ViewportMaterials = {
+  blockCatalog?: import("./buildContext.ts").BuildContext["blockCatalog"];
   previews?: ReadonlyMap<string, BlockPreviewResource>;
   templateDataVersion?: number;
   ready?: boolean;
@@ -96,6 +99,7 @@ type Props = {
     onFloorHit?: (hit: BuildHit | null) => void;
   };
   onExportMedia?: (format: "png" | "mp4", blob: Blob) => Promise<void> | void;
+  mediaToolsDisabled?: boolean;
   suspended?: boolean;
   observePalette?: (element: Element, onChange: (palette: BuildPalette) => void) => () => void;
 };
@@ -193,10 +197,11 @@ type SceneSubmission = {
 const initialViewportRequirements = { geometry: true, clip: true, material: true } as const;
 
 export function BuildViewport({ scene: viewportScene, interaction, materials, cut: cutControls, camera: cameraControls, agent,
-  tour, overlays, onExportMedia, suspended, observePalette }: Props) {
+  tour, overlays, onExportMedia, mediaToolsDisabled, suspended, observePalette }: Props) {
   const { page: scene, size, filter, resetKey } = viewportScene;
-  const { tool = "inspect", selected = null, selection = null, disabled, resolveSmartCells, onSelectionChange,
+  const { tool: requestedTool = "inspect", selected = null, selection = null, disabled, resolveSmartCells, onSelectionChange,
     onHit, onBlockedEdit } = interaction ?? {};
+  const tool = viewportScene.siteLod ? "inspect" : requestedTool;
   const { previews: blockPreviews, templateDataVersion, ready: materialReady, settle: captureMaterials } = materials ?? {};
   const { command: agentViewCommand, settings: agentViewSettings, onFreeViewChange } = cameraControls ?? {};
   const { capture: agentCapture, memory: agentViewportMemory, navigation: agentNavigation } = agent ?? {};
@@ -253,9 +258,9 @@ export function BuildViewport({ scene: viewportScene, interaction, materials, cu
     useTemplateAppearances(scene, templateDataVersion);
   const mayHaveTemplate = useCallback((state: string) => Boolean(blockTemplate(state, templateDataVersion)), [templateDataVersion]);
   const options = useMemo<BuildSceneOptions>(() => ({
-    size, previews: blockPreviews, resolveTemplate, mayHaveTemplate, templatesReady, materialReady,
-    templateCount, templateDataVersion,
-  }), [size, blockPreviews, resolveTemplate, mayHaveTemplate, templatesReady, materialReady, templateCount, templateDataVersion]);
+    size, siteLod: viewportScene.siteLod, sitePages: scene.sitePages, previews: blockPreviews, resolveTemplate, mayHaveTemplate, templatesReady, materialReady,
+    templateCount, templateDataVersion, templateVersion: templates.version, resolvePageTemplate: templates.resolvePageTemplate,
+  }), [size, viewportScene.siteLod, scene.sitePages, blockPreviews, templates, resolveTemplate, mayHaveTemplate, templatesReady, materialReady, templateCount, templateDataVersion]);
   const previousSubmission = useRef<SceneSubmission>(undefined);
   useLayoutEffect(() => bindViewportCapture(agentCapture, { renderer, reset, sceneLifetime, previousSubmission, viewportFilter },
     captureMaterials), [agentCapture, captureMaterials, viewportFilter]);
@@ -293,7 +298,7 @@ export function BuildViewport({ scene: viewportScene, interaction, materials, cu
   const clipDragging = useRef(false);
   const currentGeometry = useRef({ scene, size, filter, options, templates });
   useLayoutEffect(() => { currentGeometry.current = { scene, size, filter, options, templates }; }, [scene, size, filter, options, templates]);
-  const camera = useBuildCamera(renderer, size, resetKey);
+  const camera = useBuildCamera(renderer, size, cameraSession(resetKey));
   const liveCamera = useRef(camera);
   const presentationSuspended = useRef(suspended);
   useLayoutEffect(() => { liveCamera.current = camera; }, [camera]);
@@ -422,11 +427,15 @@ export function BuildViewport({ scene: viewportScene, interaction, materials, cu
   useLayoutEffect(() => {
     const view = renderer.current;
     if (!view) return;
-    const fresh = reset.current !== resetKey;
+    const prior = previousSubmission.current?.options.size;
+    const newSession = reset.current === undefined || cameraSession(reset.current) !== cameraSession(resetKey);
+    const shrunk = prior && (size.width < prior.width || size.height < prior.height || size.length < prior.length);
+    const fresh = newSession || shrunk;
     if (fresh) tourGeometry.current = undefined;
-    submitScene(view, { ...currentGeometry.current, filter: viewportFilter(filter, size) }, fresh);
+    submitScene(view, { ...currentGeometry.current, filter: viewportFilter(filter, size) }, newSession);
     const remembered = agentViewportMemory?.current;
     if (fresh && remembered?.key === resetKey) view.restoreFrame(remembered.frame);
+    else if (shrunk && !newSession) view.fit();
     reset.current = resetKey;
     setMessage(previous => previous.startsWith("镜头路线") ? "" : previous);
   }, [scene, size, resetKey, filter, options, viewportFilter]);
@@ -707,6 +716,7 @@ export function BuildViewport({ scene: viewportScene, interaction, materials, cu
 
   function stop(event: PointerEvent<HTMLDivElement>, click: boolean) {
     if (!contacts.current.delete(event.pointerId)) return;
+    renderer.current?.flushMeshes("stroke");
     const active = drag.current;
     if (contacts.current.size > 0) {
       if (active) active.last = contacts.current.values().next().value!;
@@ -1047,7 +1057,8 @@ export function BuildViewport({ scene: viewportScene, interaction, materials, cu
         onRename={(waypoint, name) => { setMessage(""); onWaypointsChange?.(waypoints.map(point => point.id === waypoint.id ? { ...point, name } : point)); }}
         onRemove={waypoint => { setMessage(""); onWaypointsChange?.(waypoints.filter(point => point.id !== waypoint.id)); }}
         onPlay={() => { if (camera.playing) camera.stop(); else if (agentRoute) startMotion(authoredTourMotion(agentRoute)); else { camera.play(waypoints); surface.current?.focus({ preventScroll: true }); } }}
-        onSnapshot={onExportMedia ? exportSnapshot : undefined} onVideo={onExportMedia ? () => void exportVideo(agentRoute && authoredTourMotion(agentRoute)) : undefined}
+        onSnapshot={onExportMedia && !mediaToolsDisabled ? exportSnapshot : undefined}
+        onVideo={onExportMedia && !mediaToolsDisabled ? () => void exportVideo(agentRoute && authoredTourMotion(agentRoute)) : undefined}
         onCancel={() => exportRun.current?.abort()} />}
     </div>}
     {camera.mode && !freeView && <span className="build-crosshair" aria-hidden="true">+</span>}

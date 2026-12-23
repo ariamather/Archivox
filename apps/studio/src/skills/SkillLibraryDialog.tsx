@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { isBuiltinSkillId } from "../../../../packages/core/src/skills/builtins.ts";
 import { guidanceLimits, parseGuidanceFile, type GuidanceSkill } from "../../../../packages/core/src/skills/guidance.ts";
-import { deleteLibrarySkill, saveLibrarySkill } from "./storage.ts";
+import type { SkillInput } from "./storage.ts";
 import "./skill-library.css";
 
 type SkillText = Pick<GuidanceSkill, "name" | "description" | "content"> & { skillId?: string };
@@ -9,17 +9,18 @@ const emptySkill = { name: "", description: "", content: "" };
 const encoder = new TextEncoder();
 const bytes = (value: string) => encoder.encode(value).length;
 type LibraryProps = {
-  library: readonly GuidanceSkill[]; reload: () => Promise<void>;
+  library: readonly GuidanceSkill[]; saveSkill: (skill: SkillInput) => Promise<void>; deleteSkill: (id: string) => Promise<void>;
   skillAction?: (skill: GuidanceSkill, showError: (message: string) => void) => ReactNode;
 };
 
-export function SkillLibraryButton({ label, library, reload, skillAction }: Omit<LibraryProps, "library"> & {
+export function SkillLibraryButton({ label, library, saveSkill, deleteSkill, skillAction }: Omit<LibraryProps, "library"> & {
   label: string; library?: LibraryProps["library"];
 }) {
   const [open, setOpen] = useState(false);
   return <>
     <button type="button" onClick={() => setOpen(true)} disabled={!library}>{label}</button>
-    {open && library && <SkillLibraryDialog library={library} reload={reload} skillAction={skillAction} close={() => setOpen(false)} />}
+    {open && library && <SkillLibraryDialog library={library} saveSkill={saveSkill} deleteSkill={deleteSkill}
+      skillAction={skillAction} close={() => setOpen(false)} />}
   </>;
 }
 
@@ -30,7 +31,7 @@ export function SkillPreview({ skill }: { skill: Pick<SkillText, "description" |
   </details>;
 }
 
-function SkillLibraryDialog({ library, close, reload, skillAction }: LibraryProps & { close: () => void }) {
+function SkillLibraryDialog({ library, close, saveSkill, deleteSkill, skillAction }: LibraryProps & { close: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const [editor, setEditor] = useState<SkillText>();
@@ -95,9 +96,8 @@ function SkillLibraryDialog({ library, close, reload, skillAction }: LibraryProp
             bytes(editor.content) > guidanceLimits.skillContentBytes || bytes(editor.name) > guidanceLimits.skillNameBytes ||
             bytes(editor.description) > guidanceLimits.skillDescriptionBytes}
             onClick={() => void act(async () => {
-              await saveLibrarySkill(editor, "user");
+              await saveSkill(editor);
               setEditor(undefined);
-              await reload();
             })}>保存到技能库</button>
           <button type="button" onClick={() => setEditor(undefined)}>取消技能编辑</button>
         </div>
@@ -114,10 +114,9 @@ function SkillLibraryDialog({ library, close, reload, skillAction }: LibraryProp
         {deleting === skill.skillId && <div className="skill-library-actions">
           <p>已保存到节点的版本会继续保留。</p>
           <button type="button" onClick={() => void act(async () => {
-            await deleteLibrarySkill(skill.skillId, "user");
+            await deleteSkill(skill.skillId);
             if (editor?.skillId === skill.skillId) setEditor(undefined);
             setDeleting(undefined);
-            await reload();
           })}>确认删除技能</button>
           <button type="button" onClick={() => setDeleting(undefined)}>取消删除</button>
         </div>}

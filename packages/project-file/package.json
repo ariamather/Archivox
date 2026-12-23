@@ -1,11 +1,16 @@
 {
   "name": "@voxel/project-file",
-  "version": "2.0.2",
+  "version": "2.1.0",
   "private": true,
   "type": "module",
-  "exports": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts",
+    "./v6Records": "./src/v6Records.ts"
+  },
   "dependencies": {
     "@noble/hashes": "2.0.1",
+    "@voxel-studio/schematic": "workspace:*",
+    "@voxel/core": "workspace:*",
     "fflate": "0.8.2"
   }
 }

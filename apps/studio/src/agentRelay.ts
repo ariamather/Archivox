@@ -1,6 +1,8 @@
 import { awaitCapture } from "./agentCapture.ts";
+import { isRenderInvocation } from "../../relay/catalog.mjs";
 import { createRelayCalls, futureDeadline, type AgentRelayDispatch, type RelayCall } from "./agentRelayCalls.ts";
 import { RelayProtocolError, type RelayEndpoint, type RelayMode } from "./agentRelayEndpoint.ts";
+import { readDesktopAgentEvent, type DesktopAgentEvent } from "./projectStore/desktopAdapter.ts";
 
 export type { AgentRelayDispatch } from "./agentRelayCalls.ts";
 export type RelayClose = (() => Promise<boolean>) & { wake?: () => void };
@@ -26,6 +28,7 @@ type RelayOptions = ProjectBinding & {
   readBinding: () => ProjectBinding;
   dispatch: AgentRelayDispatch;
   onStatus: (status: AgentRelayStatus) => void;
+  onLocalRegistered?: () => void;
   onTransferComplete?: () => void;
   signal: AbortSignal;
 };
@@ -68,7 +71,12 @@ function verifyPoll(item: Poll, mode: RelayMode, until: number) {
   if (mode === "local" && (item.status !== "connected" || "expiresAt" in item)) throw invalidResponse();
   if (mode === "oauth" && item.status !== "waiting" && item.status !== "connected") throw invalidResponse();
   if (item.call && (typeof item.call.id !== "string" || !Number.isSafeInteger(item.startBy) ||
-      item.call.name === "scene_render" && !Number.isSafeInteger(item.finishBy))) throw invalidResponse();
+      isRenderInvocation(item.call.name, item.call.args) && !Number.isSafeInteger(item.finishBy))) throw invalidResponse();
+  const invocation = item.call?.args as { domain?: unknown; action?: unknown } | undefined;
+  if (item.call?.name === "domain_call" && invocation?.domain === "site" && invocation.action === "propose" &&
+      (!positiveTimestamp(item.startBy) || !positiveTimestamp(item.finishBy) || item.startBy > until || item.startBy > item.finishBy)) {
+    throw invalidResponse();
+  }
 }
 
 function postStudio(endpoint: RelayEndpoint, path: string, body: object, signal: AbortSignal,
@@ -78,6 +86,20 @@ function postStudio(endpoint: RelayEndpoint, path: string, body: object, signal:
     method: "POST", headers: { "Content-Type": "application/json", ...headers }, body: JSON.stringify(body),
     cache: "no-store", redirect: "error", signal, keepalive,
   });
+}
+
+const nativeDeliveries = new WeakMap<Response, DesktopAgentEvent>();
+
+async function postNativeStudio(native: NonNullable<RelayEndpoint["native"]>, path: string, body: object, signal: AbortSignal) {
+  signal.throwIfAborted();
+  const reply = await awaitCapture(native.invoke<{ status: number; body: unknown; leaseUntil: number | null; event: unknown }>(
+    "library_records", { request: { version: 3, op: "desktopAgentRelay", path, body } }), signal);
+  const response = new Response(reply.status === 204 ? null : JSON.stringify(reply.body), {
+    status: reply.status, headers: reply.leaseUntil === null ? undefined : { "X-Voxel-Lease-Until": String(reply.leaseUntil) },
+  });
+  const event = readDesktopAgentEvent(reply.event);
+  if (event) nativeDeliveries.set(response, event);
+  return response;
 }
 
 export function connectAgentRelay(options: RelayOptions): RelayClose {
@@ -107,7 +129,10 @@ export function connectAgentRelay(options: RelayOptions): RelayClose {
 
   function request(path: string, body: object, timeout: number, owner?: AbortSignal, headers?: Record<string, string>) {
     const clock = AbortSignal.timeout(timeout);
-    return postStudio(endpoint, path, { lease, ...body }, owner ? AbortSignal.any([owner, clock]) : clock, headers, path === "close");
+    const requestSignal = owner ? AbortSignal.any([owner, clock]) : clock;
+    const requestBody = { lease, ...body };
+    return endpoint.native && path !== "result" ? postNativeStudio(endpoint.native, path, requestBody, requestSignal) :
+      postStudio(endpoint, path, requestBody, requestSignal, headers, path === "close");
   }
 
   async function requestClose(finished: boolean) {
@@ -129,11 +154,12 @@ export function connectAgentRelay(options: RelayOptions): RelayClose {
 
   async function revoke() {
     const finished = registrationFinished;
-    closeConfirmed = await requestClose(finished);
-    if (!closeConfirmed && !finished) {
+    const closed = await requestClose(finished);
+    // The native bridge can record a successful connect after an early HTTP close.
+    if (!finished && (!closed || endpoint.native)) {
       await registrationRequest;
       closeConfirmed = registrationRejected || await requestClose(true);
-    }
+    } else closeConfirmed = closed;
     return closeConfirmed;
   }
 
@@ -274,6 +300,10 @@ export function connectAgentRelay(options: RelayOptions): RelayClose {
       return;
     }
     if (response.status !== 200) throw invalidResponse();
+    if (item?.call) {
+      const event = nativeDeliveries.get(response);
+      item.call = { id: item.call.id, name: item.call.name, args: item.call.args, desktopEvent: event };
+    }
     if (sameBinding) awaitingNewBinding = false;
     applyPoll(item, Number(response.headers.get("X-Voxel-Lease-Until")), sameBinding);
     return item as Poll;
@@ -339,6 +369,7 @@ export function connectAgentRelay(options: RelayOptions): RelayClose {
     if (registration.mode === "local") {
       leaseUntil = registration.leaseUntil;
       scheduleExpiry(leaseUntil);
+      options.onLocalRegistered?.();
     }
     void poll(registration).catch(error => finish(statusError(error, expectedMode)));
   }

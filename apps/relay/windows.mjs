@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { relayLimits } from "./catalog.mjs";
+import { isRenderInvocation, relayLimits } from "./catalog.mjs";
 import { object } from "./tools.mjs";
 
 const longPollMs = 8_000;
@@ -67,11 +67,14 @@ function nextCall(window) {
     call.sendAfter = now + 3_000;
     call.delivered = true;
     const startBy = Math.min(call.expiresAt, window.leaseUntil);
-    if (call.name === "scene_render") call.startBy = Math.min(call.startBy ?? startBy, startBy);
+    const render = isRenderInvocation(call.name, call.args);
+    const unitTransition = call.leaf.id === "site.focus_unit" || call.leaf.id === "site.unfocus_unit";
+    const layout = call.leaf.id === "site.propose";
+    if (render) call.startBy = Math.min(call.startBy ?? startBy, startBy);
     return {
       call: { id: call.id, name: call.name, args: call.args },
       startBy: call.startBy ?? startBy,
-      ...(call.name === "scene_render" && { finishBy: call.expiresAt }),
+      ...((render || unitTransition || layout) && { finishBy: call.expiresAt }),
     };
   }
 }

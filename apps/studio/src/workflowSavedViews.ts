@@ -154,12 +154,29 @@ export function* workflowReviews(row: ExecutionRow) {
   if (!state.archived) yield* retainedReviews(state);
 }
 
+function retainedApproval(row: ExecutionRow, gate: string, approval: WorkflowAcceptance, cursor: number, generation: number) {
+  if (approval.generation >= generation) return;
+  const entry = row.execution?.history?.find(item => item.nodeId === gate && item.marker === approval.marker);
+  if (entry && entry.position <= cursor) return entry;
+}
+
 export function approvedViewPosition(row: ExecutionRow, gate: string, approval: WorkflowAcceptance,
   history: Pick<SceneHistory, "version" | "entryMeta">, generation: number, marker: string): number | undefined {
   if (approval.generation > generation) return;
   if (approval.generation === generation) return approval.marker === marker ? history.version : undefined;
-  const entry = row.execution?.history?.find(item => item.nodeId === gate && item.marker === approval.marker);
-  if (entry && entry.position <= history.version && history.entryMeta(entry.position)?.marker === approval.marker) return entry.position;
+  const entry = retainedApproval(row, gate, approval, history.version, generation);
+  if (entry && history.entryMeta(entry.position)?.marker === approval.marker) return entry.position;
+}
+
+export function workflowReviewHistoryPositions(row: ExecutionRow | undefined, cursor: number, generation: number, gate?: string) {
+  const positions = new Set<number>();
+  if (!row || row.archived || !Object.keys(row.execution?.accepted ?? {}).length) return positions;
+  for (const { gate: id, approval } of workflowReviews(row)) {
+    if (gate !== undefined && gate !== id) continue;
+    const entry = approval && retainedApproval(row, id, approval, cursor, generation);
+    if (entry && entry.position !== cursor) positions.add(entry.position);
+  }
+  return positions;
 }
 
 /** Resolve a pending candidate at the head or an accepted candidate at its retained history entry. */

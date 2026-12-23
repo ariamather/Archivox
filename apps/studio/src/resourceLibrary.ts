@@ -10,4 +10,4 @@ export type LibrarySource = { key: string; file: string; count: number; assets: 
 export type LibrarySnapshot = { sources: LibrarySource[]; blocks: BlockResource[] };
 export type LibraryCommand = { type: "read" } | { type: "remove"; key: string }
   | { type: "import"; files: File[]; official?: boolean };
-export type LibraryResponse = { snapshot?: LibrarySnapshot; error?: string; changed?: boolean };
+export type LibraryResponse = { snapshot?: LibrarySnapshot; error?: string; rejectedKey?: string; changed?: boolean };

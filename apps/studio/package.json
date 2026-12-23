@@ -1,6 +1,6 @@
 {
   "name": "@voxel/studio",
-  "version": "2.0.2",
+  "version": "2.1.0",
   "private": true,
   "type": "module",
   "scripts": {
@@ -11,7 +11,14 @@
   },
   "dependencies": {
     "@jitl/quickjs-wasmfile-release-sync": "0.32.0",
+    "@voxel-studio/schematic": "workspace:*",
+    "@voxel/agent-tools": "workspace:*",
+    "@voxel/core": "workspace:*",
+    "@voxel/masterplan": "workspace:*",
+    "@voxel/mod-resources": "workspace:*",
+    "@voxel/project-file": "workspace:*",
     "@voxel/workflow-kernel": "workspace:*",
+    "@voxel/world-save": "workspace:*",
     "mediabunny": "1.66.4",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",

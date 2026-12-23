@@ -13,16 +13,28 @@ import { verifyCurrentScope } from "./scope.ts";
 import { runKeyedWorkflow } from "./workflowEdits.ts";
 import { workflowStepFailure } from "../../workflowStepRecovery.ts";
 import { relayToolError } from "../../agentRelayDelivery.ts";
+import { capturePin } from "./readBinding.ts";
+import { captureSignal } from "../../agentCapture.ts";
+import { agentReadScope } from "../../projectStore/agentWrites.ts";
+import { agentAuthority } from "./edits.ts";
 import type { Handler } from "./types.ts";
+import { runSiteTool, type SiteTool } from "../../agentSiteTools.ts";
+
+function site(key: SiteTool) {
+  return ({ call, beforeDelivery }: Pick<Parameters<Handler>[0], "call" | "beforeDelivery">, args: Record<string, unknown>) => runSiteTool(key, { call, args }, beforeDelivery);
+}
 
 function workflowRead(name: WorkflowToolName): Handler {
   return async ({ call, workspace, pin }, args) => {
     if (!workspace.runWorkflowTool) throw new Error("此工作台未加载模块化工作流。");
     const result = await workspace.runWorkflowTool(name, args, call.local ? "provider" : "mcp", call.signal, call.owner, undefined, undefined, pin);
-    if (name !== "workflow.get" || args.compact === true) return result;
+    if (name !== "workflow.get") return result;
+    const { projectId, unitScope } = workspace.model.buildContext;
+    const scoped = unitScope ? { ...result, unitScope } : result;
+    if (args.compact === true) return scoped;
     const { revision, contextRevision } = result as { revision?: number; contextRevision?: number };
-    if (revision === undefined || contextRevision === undefined) return result;
-    return { ...result as object, guards: { projectId: workspace.model.buildContext.projectId, revision, contextRevision } };
+    if (revision === undefined || contextRevision === undefined) return scoped;
+    return { ...scoped, guards: { projectId, revision, contextRevision } };
   };
 }
 
@@ -57,7 +69,7 @@ function project(name: ProjectTool): Handler {
 }
 
 function keyedProject(name: Parameters<typeof runKeyedProject>[1]): Handler {
-  return ({ call }, args) => runKeyedProject(call, name, args as Parameters<typeof runKeyedProject>[2]);
+  return ({ call, beforeDelivery }, args) => runKeyedProject(call, name, args as Parameters<typeof runKeyedProject>[2], beforeDelivery);
 }
 
 function navigation(name: AgentNavigationTool): Handler {
@@ -65,7 +77,7 @@ function navigation(name: AgentNavigationTool): Handler {
 }
 
 function sceneWrite(name: Parameters<typeof runKeyedSceneWrite>[1]): Handler {
-  return ({ call }, args) => runKeyedSceneWrite(call, name, args as Parameters<typeof runKeyedSceneWrite>[2]);
+  return ({ call, beforeDelivery }, args) => runKeyedSceneWrite(call, name, args as Parameters<typeof runKeyedSceneWrite>[2], beforeDelivery);
 }
 
 function sessionWrite(name: Parameters<typeof runKeyedSessionWrite>[1]): Handler {
@@ -155,12 +167,19 @@ export const bindings = {
   "materials.support": material("materials.support"),
   "materials.bill": material("materials.bill"),
   "materials.feasibility": material("materials.feasibility"),
-  "program.capabilities": async ({ call, workspace }, args) => (await import("../../agentProgramsExamples.ts"))
-    .readProgramCapabilities(args, { capacityStatus: workspace.tools.acquireConfirmedRead(call.session).snapshot.capacity }),
+  "program.capabilities": async (route, args) => {
+    const pin = capturePin(route);
+    const { readProgramCapabilities } = await import("../../agentProgramsExamples.ts");
+    pin.verify();
+    return readProgramCapabilities(args, { capacityStatus: pin.snapshot.capacity });
+  },
   "program.example": async (_, { id }) => (await import("../../agentProgramsExamples.ts")).readProgramExample(id),
-  "program.recipe": async ({ call }) => {
-    const { programHost } = await import("./editActions.ts");
-    return (await import("../../agentProgramsStorage.ts")).readAgentRecipe(programHost(call).read().build);
+  "program.recipe": async route => {
+    const pin = capturePin(route);
+    const { readAgentRecipe } = await import("../../agentProgramsStorage.ts");
+    const authority = agentAuthority(route.call, pin.snapshot.projectId);
+    return readAgentRecipe(pin.model.buildContext, pin.snapshot.head, agentReadScope({ ...authority, signal: captureSignal(route.call.signal),
+      verify() { authority.verify(); pin.verify(); } }));
   },
   "program.preview": prepareProgramPreview("program"),
   "navigation.set_spawn": sceneWrite("navigation.set_spawn"),
@@ -176,4 +195,14 @@ export const bindings = {
   "workflow.step": workflowWrite("workflow.step"),
   "workflow.view": workflowRead("workflow.view"),
   "workflow.attach_reference": workflowWrite("workflow.attach_reference"),
+  "site.list": site("site.list"),
+  "site.create": site("site.create"),
+  "site.open": site("site.open"),
+  "site.tree": site("site.tree"),
+  "site.inspect": site("site.inspect"),
+  "site.sample": site("site.sample"),
+  "site.render": site("site.render"),
+  "site.propose": site("site.propose"),
+  "site.focus_unit": site("site.focus_unit"),
+  "site.unfocus_unit": site("site.unfocus_unit"),
 } satisfies Record<HandlerKey, Handler>;

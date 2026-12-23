@@ -1,6 +1,6 @@
 import { captureGeometry, captureLiveViewport, pinnedRenderTarget as renderTarget, renderMaterials, viewportFraming } from "../pinnedCapture.ts";
 import { buildProjectBounds } from "../../../../../packages/agent-tools/src/build-edit";
-import { awaitCapture, detachedCaptures, preparePng, readPng, verifyCapture, type CaptureGuard } from "../../agentCapture";
+import { awaitCapture, captureSignal, detachedCaptures, preparePng, readPng, verifyCapture, type CaptureGuard } from "../../agentCapture";
 import type { PageScene } from "../../projectSceneProjection";
 import type { Size } from "../../scene";
 import type { ViewScene } from "../../agentView";
@@ -8,6 +8,9 @@ import { toBase64 } from "../../nativeBridge";
 import { runProjectTool, type ProjectTool } from "../../agentProjects";
 import type { KeyedProjectTool } from "../../agentProjectOperations";
 import type { AgentAuthority } from "../../agentOperations";
+import { AgentProjectWriteUnknown } from "../../projectStore/agentWrites.ts";
+import { studioProjectScope, checkProjectLiveScope, type ProjectLiveScope } from "../../projectStore/scope.ts";
+import { ProjectWriteSupersededError } from "../../projectWriteSet.ts";
 import type { EditGuards } from "../../../../../packages/agent-tools/src/edit-transaction";
 import { applyViewClip, type BuildVolume } from "@voxel/workflow-kernel/buildInspection";
 import { loadViewport } from "../../editor/viewportModel";
@@ -97,16 +100,39 @@ function confirmedProject(handle: SessionHandle, context: { revision: number }) 
 }
 
 async function exportProject(tool: ExportTool, input: Record<string, unknown>, handle: SessionHandle,
-  current: () => ConfirmedBuildContext, capture: Capture) {
+  current: () => ConfirmedBuildContext, capture: Capture, route: ProjectLiveScope,
+  boundary?: FileSaveBoundary) {
   const context = current();
   if (input.expectedRevision !== context.revision) throw new Error("工程修订已改变。");
   const project = confirmedProject(handle, context);
-  const verify = () => { if (input.expectedRevision !== current().revision) throw new Error("导出期间工程发生更改。"); };
+  const { signal } = route;
+  const verify = () => { signal.throwIfAborted(); if (input.expectedRevision !== current().revision) throw new Error("导出期间工程发生更改。"); };
   if (tool === "scene_viewport") return readPng(await prepareCurrentViewport(project, capture, handle, { signal: handle.signal, verify }));
+  if (input.format === "voxelproj") {
+    const { exportAgentProject } = await import("../../agentProjectExport.ts");
+    return exportAgentProject(input, context.projectScene, handle.readHistory, route, boundary);
+  }
   const { exportAgentBlueprint } = await import("../../agentExport");
   verify();
-  const result = await exportAgentBlueprint({ ...project, history: context.projectScene.history }, input, verify,
-    (kind, bytes, name) => capture.saveExport(project, kind, name, bytes));
+  const result = await exportAgentBlueprint({ ...project, history: context.projectScene.history }, input, verify, (kind, bytes, name) => {
+    const save = () => capture.saveExport(project, kind, name, bytes);
+    return boundary ? withFileSaveBoundary(bytes, boundary, save) : save();
+  }, async (plan, filename) => {
+    const { openBlueprintSink } = await import("../../projectStore/streams.ts");
+    const { encodeTo } = await import("../../../../../packages/schematic/src/preflight.ts");
+    verify();
+    const sink = await openBlueprintSink(filename, signal, boundary);
+    if (!sink) return false;
+    const receipt = await encodeTo(plan, plan.source, {
+      write: sink.write, abort: sink.abort, async finish() { verify(); await sink.finish(); },
+    }, signal);
+    const { updateExports } = await import("../../exportJournal.ts");
+    await updateExports(project.id, { name: sink.name, revision: project.generation, warnings: receipt.warnings,
+      command: receipt.command, scope: "放置偏移 " + receipt.offset.join(", ") },
+      { receipt: { sourceRevision: project.generation, byteLength: BigInt(receipt.bytes), sha256: receipt.sha256 } })
+      .catch(() => { /* The file has already been published. */ });
+    return true;
+  }, signal);
   verify();
   return result;
 }
@@ -114,9 +140,9 @@ async function exportProject(tool: ExportTool, input: Record<string, unknown>, h
 async function executeProjectCommand(name: ProjectTool, args: Record<string, unknown>, host: Parameters<typeof runProjectTool>[2],
   verify: () => void, authority?: AgentAuthority) {
   try {
-    const result = authority ? await (await import("../../agentProjectOperations")).runKeyedProjectTool(name as KeyedProjectTool,
+    const result = authority && name !== "project.export" ? await (await import("../../agentProjectOperations")).runKeyedProjectTool(name as KeyedProjectTool,
       args as Record<string, unknown> & { guards: EditGuards; opId: string }, host, authority) : await runProjectTool(name, args, host);
-    if (name !== "project.create") verify();
+    verify();
     return result;
   } catch (error) {
     if (error instanceof ProjectResizeError) return { error: { code: error.code, message: error.message, ...error.details } };
@@ -131,37 +157,53 @@ export async function runProjectCommand(build: AgentBuildBinding, name: ProjectT
   const writing = !["project.list", "history.list", "project.export", "scene_viewport"].includes(name);
   const { handle } = build;
   let operation: ReturnType<SessionHandle["beginOperation"]> | undefined;
-  const current = () => {
+  const held = () => {
     if (writing) operation ??= handle.beginOperation("正在更新工程", { saving: name !== "project.select" });
     operation?.verify();
-    return build.readBuild(writing);
+    return operation;
   };
+  const current = () => { held(); return build.readBuild(writing || !!authority?.fileSave); };
   let activeHandle = handle;
   let activeWriter: Pick<AgentBuildBinding, "isCurrent" | "verify"> = build;
+  const signal = captureSignal(handle.writerSignal ?? handle.signal, authority?.signal) ?? handle.signal;
+  const owner = { signal, verifyCurrent() { authority?.verify(); build.verify(); } };
+  const delivery = () => activeHandle === handle ? owner : {
+    signal: captureSignal(activeHandle.writerSignal ?? activeHandle.signal, authority?.signal) ?? activeHandle.signal,
+    verifyCurrent: activeWriter.verify,
+  };
   try {
     const host: Parameters<typeof runProjectTool>[2] = {
-      current,
+      current, sessionId: handle.id,
+      retainSuccessor: () => held()?.successorScope(),
+      scope() {
+        const route = delivery();
+        if (activeHandle !== handle) return route;
+        const lock = held();
+        return lock ? studioProjectScope(lock.scope, route) : route;
+      },
       confirmDelete: title => window.confirm("永久删除「" + title + "」及其本机素材和协作记录？"),
       activeProject: () => activeWriter.isCurrent() ? activeHandle.readConfirmed(true) : undefined,
       async activate(id, verifyCurrent) {
         if (!operation) throw new Error("工程操作已结束。");
-        const next = await operation.openTarget(id, verifyCurrent ?? current);
+        const verifySource = verifyCurrent ?? current;
+        const next = await operation.openTarget(id, verifySource);
         operation.verify();
+        verifySource();
+        owner.signal.throwIfAborted();
         transfer(next.id);
         activeHandle = effects.activate(next);
         activeWriter = activeHandle.bindWriter();
         dismissDialog();
-        await activeHandle.awaitReadable(next.head);
-        activeWriter.verify();
+        const target = delivery();
+        await activeHandle.awaitReadable(next.head, target);
+        checkProjectLiveScope(target);
         await effects.refreshLibrary();
-        activeWriter.verify();
+        checkProjectLiveScope(target);
         return { head: next.head, history: next.history };
       },
       async refresh(change) {
         if (!operation) throw new Error("工程操作已结束。");
-        operation.verify();
-        await operation.refresh(change);
-        operation.verify();
+        await operation.refresh(change, owner);
       },
       resize(request) {
         if (!operation) throw new Error("工程操作已结束。");
@@ -174,9 +216,16 @@ export async function runProjectCommand(build: AgentBuildBinding, name: ProjectT
         await effects.refreshLibrary();
         build.verify();
       },
-      export: (tool, input) => exportProject(tool, input, handle, current, capture),
+      export: (tool, input) => exportProject(tool, input, handle, current, capture, owner, authority?.fileSave),
     };
-    return await executeProjectCommand(name, args, host, () => activeWriter.verify(), authority);
+    return await executeProjectCommand(name, args, host, () => {
+      const current = delivery();
+      checkProjectLiveScope(current);
+      authority?.beforeDelivery?.(async () => checkProjectLiveScope(current));
+    }, authority);
+  } catch (error) {
+    if (error instanceof AgentProjectWriteUnknown || error instanceof ProjectWriteSupersededError) operation?.refreshAfterRelease();
+    throw error;
   } finally { operation?.release(); }
 }
 

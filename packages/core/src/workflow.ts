@@ -161,6 +161,8 @@ export interface WorkflowSceneState {
 export interface WorkflowCandidate<Id extends string = WorkflowBuildNode> {
   candidateId: string;
   shellConflictDiff?: ShellConflictDiff;
+  /** Per-job compiler output consumed before assembling the persisted candidate. */
+  paletteReads?: string[];
   /** Exact material catalog used to compile a catalog-backed candidate. */
   catalogHash?: string;
   projectId: string;

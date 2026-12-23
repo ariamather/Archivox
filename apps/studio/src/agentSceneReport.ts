@@ -99,7 +99,7 @@ export function inspectBuildScene(scene: ReportScene, parts: readonly ScenePart[
     bounds: blockCount ? { from, to } : null,
     dimensions: blockCount ? { x: to.x - from.x + 1, y: to.y - from.y + 1, z: to.z - from.z + 1 } : { x: 0, y: 0, z: 0 },
     capacity: scene.capacity, budget: { blocks: blockCount, maxBlocks: programLimits.maxBlocks }, materials, materialTypes: counts.size,
-    parts: regions, partsTotal: parts.length, warnings, floating_clusters: floating.report(),
+    parts: regions, partsTotal: parts.length, warnings, floating_clusters: floating.report(blockCount),
     routes: routes.map(route => {
       if (!route || typeof route.name !== "string" || !route.name.length || route.name.length > 80) throw new Error("路线需要名称和端点。");
       return { name: route.name, ...check!(readPosition(route.from, "from"), readPosition(route.to, "to")) };

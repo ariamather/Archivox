@@ -1,5 +1,7 @@
+import { decodeFrom, preflight, type Input, type Metadata, type PinnedSource, type PlacementMode, type TargetProfile } from "./preflight.ts";
+import { MiB } from "./nbtStream.ts";
 import type { SceneBlock } from "../../core/src/index.ts";
-import { decodeSchematic, encodeSchematic, type SchematicDocument } from "./index.ts";
+import { decodeSchematic, encodeSchematic, type SchematicDocument } from "./sponge.ts";
 import type { BlueprintExportOptions, BlueprintExportResult } from "./exchange-common.ts";
 
 export type { BlueprintExportOptions, BlueprintExportResult } from "./exchange-common.ts";
@@ -35,4 +37,39 @@ export async function encodeBlueprint(
     case "json": return (await import("./genmc.ts")).encodeGenMc(document, blocks, options);
     default: throw new Error("未知的建筑导出格式。");
   }
+}
+
+/** Extended formats stay closed until both streaming directions have real load evidence. */
+export const blueprintProfile: TargetProfile = Object.freeze({
+  tier: "regular", streaming: true, maxResidentBytes: 256 * MiB, maxOutputBytes: 256 * MiB,
+});
+
+export function blueprintInput(bytes: Uint8Array): Input {
+  return { length: BigInt(bytes.length), async read(offset, length) {
+    return bytes.subarray(Number(offset), Number(offset) + length);
+  } };
+}
+
+/** Rehydrate typed original tags without retaining a second copy of the scene. */
+export async function blueprintMetadata(format: BlueprintImportFormat, input: Input | Uint8Array,
+  signal?: AbortSignal): Promise<Metadata> {
+  const { pages, verify, warnings, ...metadata } = await decodeFrom(format,
+    input instanceof Uint8Array ? blueprintInput(input) : input, blueprintProfile, signal);
+  for await (const _page of pages) { /* validate through the trailer */ }
+  verify();
+  return { ...metadata, original: metadata.original ?? {} };
+}
+
+export async function planBlueprint(format: BlueprintExportFormat, source: PinnedSource,
+  options: Partial<PlacementMode> = {}) {
+  const { box = source.original || source.regions ? "declared" : "tight", air = "skip", fidelity = "strict" } = options;
+  const result = await preflight(format, source, { box, air, fidelity }, blueprintProfile);
+  if (result.ok) return result.plan;
+  const { code, metric, actual, limit, at, suggestion } = result.error;
+  const location = at ? [at.x, at.y, at.z].join(", ") : source.fingerprint;
+  throw Object.assign(new Error(`${code} (${format}, ${location}): ${metric} = ${actual}, limit ${limit}. ${suggestion}`), result.error);
+}
+
+export function blueprintFileLimit(format: string) {
+  return (format === "mcpack" ? 256 : format === "schem" || format === "litematic" ? 128 : 32) * MiB;
 }

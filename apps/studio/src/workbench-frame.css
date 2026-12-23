@@ -8,6 +8,8 @@
 .brand { display: flex; gap: 6px; align-items: center; flex: 0 0 auto; }
 .brand-logo { display: block; flex: none; }
 .brand strong { font-size: 15px; font-weight: 770; letter-spacing: -.45px; white-space: nowrap; }
+.app-header .site-entry { min-width:44px; max-width:14vw; display:block; text-overflow:ellipsis; overflow:hidden; white-space:nowrap; padding:0 8px; }
+.app-header .site-entry + select { max-width:100px; font-size:12px; }
 .header-separator { width: 1px; height: 17px; background: var(--border); }
 .header-navigation { display: flex; align-items: center; padding: 2px; background: var(--surface); border-radius: 10px; }
 .header-navigation button { display: inline-flex; align-items: center; gap: 5px; min-height: 26px; padding: 0 9px; font-size: 13px; }
@@ -34,6 +36,7 @@
 .project-actions { display: inline-flex; flex: 0 0 auto; }
 .project-actions button { min-height: 27px; padding: 0 8px; }
 .project-actions .primary { border-radius: 7px 0 0 7px; }
+.project-actions .project-create-site { border-radius: 0; border-inline: 0; }
 .project-actions .project-import { border-radius: 0 7px 7px 0; border-color: #ddd; background: #eee; color: #555; }
 .project-actions .project-import:hover:not(:disabled) { background: #ddd; }
 .project-actions .studio-icon { width: 14px; height: 14px; }
@@ -71,6 +74,14 @@
   .header-navigation > span, .header-navigation button, .header-actions button, .header-actions .header-export { padding-inline: 5px; }
   .project-action-label { display: none; }
 }
+@media (max-width: 760px) {
+  .app-header { gap:5px; padding-inline:8px; }
+  .app-header .site-entry + select { width:64px; }
+}
+@media (max-width: 480px) {
+  .header-navigation button span { display:none; }
+  .app-header .site-entry + select { width:48px; }
+}
 @media (max-width: 360px) {
   .app-header { padding-inline: 8px; }
   .header-separator { display: none; }
@@ -92,5 +103,5 @@
 }
 @media (max-width: 390px) {
   .header-navigation button { padding-inline: 4px; }
-  .header-navigation button:not([aria-current="page"]) .studio-icon { display: none; }
+  .header-navigation button { min-width:24px; }
 }

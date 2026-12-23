@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import {
-  copyAssetVersion, listAssets, saveAsset,
-  type Asset, type AssetVersion, type ProjectRecord,
-} from "./storage";
+import { copyAssetVersion, listAssets, saveAsset, type ProjectRecord } from "./storage.ts";
+import { type Asset, type AssetVersion } from "./projectStore/assets.ts";
 import { ProjectAssetFiles, ProjectSourceFile, type FileCategory } from "./ProjectAssetFiles";
+import { projectAssetReadScope, projectAssetWriteScope } from "./projectAttachmentAdmission.ts";
+import { studioProjectScope, type ProjectLiveScope, checkProjectLiveScope } from "./projectStore/scope.ts";
 import "./asset-library.css";
 
 const assetCategories = [["blocks", "方块素材"], ["source", "导入源"], ["references", "参考图"], ["exports", "导出成果"]] as const;
@@ -13,7 +13,7 @@ interface Selection extends Pick<AssetVersion, "size" | "blocks"> {
   title?: string;
 }
 
-type AssetMutation = { changed: (projectId: string, generation: number) => Promise<void>; release: () => void };
+type AssetMutation = { changed: (projectId: string, generation: number) => Promise<void>; release: () => void; scope: ProjectLiveScope };
 
 interface AssetLibraryProps {
   projectId: string;
@@ -22,6 +22,7 @@ interface AssetLibraryProps {
   mode: "browse" | "save";
   selection?: Selection;
   actionsLocked: () => boolean;
+  readScope: ProjectLiveScope;
   canPlace: boolean;
   onPlace: (asset: Asset, version: AssetVersion) => void;
   onCancel: () => void;
@@ -38,11 +39,11 @@ function sortAssets(assets: Asset[]) {
 }
 
 export function AssetLibrary({
-  projectId, generation, activeProjects, mode, selection, actionsLocked, canPlace, onPlace, onCancel, beginMutation, onSaved,
+  projectId, generation, activeProjects, mode, selection, actionsLocked, readScope, canPlace, onPlace, onCancel, beginMutation, onSaved,
 }: AssetLibraryProps) {
   const [sourceId, setSourceId] = useState(projectId);
   const [category, setCategory] = useState<AssetCategory>("blocks");
-  const [read, setRead] = useState<{ sourceId: string; assets: Asset[] }>();
+  const [read, setRead] = useState<{ sourceId: string; generation: number | undefined; assets: Asset[] }>();
   const [refresh, setRefresh] = useState(0);
   const [readError, setReadError] = useState("");
   const [query, setQuery] = useState("");
@@ -76,16 +77,19 @@ export function AssetLibrary({
 
   useEffect(() => {
     if (category !== "blocks") return;
-    let cancelled = false;
-    void listAssets(sourceId).then((assets) => {
-      if (!cancelled) { setRead({ sourceId, assets: sortAssets(assets) }); setReadError(""); }
+    const read = new AbortController();
+    const route = studioProjectScope(readScope, { signal: read.signal, verifyCurrent() {} });
+    void projectAssetReadScope(sourceId, route).then(scope => listAssets(sourceId, scope)).then(assets => {
+      checkProjectLiveScope(route);
+      setRead({ sourceId, generation: sourceGeneration, assets: sortAssets(assets) });
+      setReadError("");
     }).catch((failure: unknown) => {
-      if (!cancelled) setReadError(failure instanceof Error ? failure.message : String(failure));
+      if (!route.signal.aborted) setReadError(failure instanceof Error ? failure.message : String(failure));
     });
-    return () => { cancelled = true; };
-  }, [sourceId, category, refresh, sourceGeneration, locked]);
+    return () => read.abort();
+  }, [sourceId, category, refresh, sourceGeneration, locked, readScope]);
 
-  const sourceAssets = read?.sourceId === sourceId ? read.assets : undefined;
+  const sourceAssets = read?.sourceId === sourceId && read.generation === sourceGeneration ? read.assets : undefined;
   const loaded = sourceAssets !== undefined;
   const assets = sourceAssets ?? [];
   const matching = assets.filter((asset) => asset.title.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()));
@@ -104,7 +108,7 @@ export function AssetLibrary({
     setStatus("");
   }
 
-  function run(work: (changed: AssetMutation["changed"]) => Promise<void>) {
+  function run(work: (owner: AssetMutation) => Promise<void>) {
     if (mutation.current || actionsLocked()) return;
     const owner = beginMutation();
     if (!owner) return;
@@ -112,7 +116,7 @@ export function AssetLibrary({
     setWorking(true);
     setError("");
     setStatus("");
-    void work(owner.changed).catch((failure: unknown) => {
+    void work(owner).catch((failure: unknown) => {
       if (mounted.current) setError(failure instanceof Error ? failure.message : String(failure));
     }).finally(() => {
       mutation.current = false;
@@ -124,11 +128,12 @@ export function AssetLibrary({
   function submitSelection(event: FormEvent) {
     event.preventDefault();
     if (!selection || (saveTarget && !updating)) return;
-    run(async changed => {
+    run(async ({ scope: route, changed }) => {
+      const scope = await projectAssetWriteScope(projectId, generation, route);
       const result = await saveAsset({
         projectId, expectedGeneration: generation, size: selection.size, blocks: selection.blocks,
         title, assetId: updating?.id, expectedVersion: updating?.versions.at(-1)?.version,
-      });
+      }, scope);
       await changed(projectId, result.generation);
       if (!mounted.current) return;
       setAssetId(result.asset.id);
@@ -142,13 +147,14 @@ export function AssetLibrary({
   }
 
   function copy(asset: Asset, version: AssetVersion, destination: string) {
-    run(async changed => {
+    run(async ({ scope: route, changed }) => {
       const expectedGeneration = destination === projectId ? generation : projects.find(project => project.id === destination)?.generation;
       if (expectedGeneration === undefined) throw new Error("目标工程已更新，请重新打开素材库。");
+      const scope = await projectAssetWriteScope(destination, expectedGeneration, route, asset.projectId);
       const result = await copyAssetVersion({
         sourceProjectId: asset.projectId, sourceAssetId: asset.id, version: version.version,
         targetProjectId: destination, expectedGeneration,
-      });
+      }, scope);
       await changed(destination, result.generation);
       if (destination === projectId) {
         if (!mounted.current) return;
@@ -213,9 +219,10 @@ export function AssetLibrary({
         </label>
       </div>
       {category === "source" && <ProjectSourceFile key={sourceId} projectId={sourceId} query={query}
-        generation={sourceGeneration} actionsLocked={actionsLocked} />}
+        generation={sourceGeneration} actionsLocked={actionsLocked} readScope={readScope} />}
       {(category === "references" || category === "exports") &&
-        <ProjectAssetFiles key={`${sourceId}:${category}`} projectId={sourceId} category={category} query={query} actionsLocked={actionsLocked} />}
+        <ProjectAssetFiles key={`${sourceId}:${category}`} projectId={sourceId} category={category} query={query}
+          actionsLocked={actionsLocked} readScope={readScope} />}
       {category === "blocks" && <>
         {!loaded && !readError && <p role="status" className="subtle">正在读取素材…</p>}
         {loaded && matching.length === 0 && <p className="subtle">{query.trim()

@@ -1,0 +1,16 @@
+{
+  "name": "@voxel/agent-tools",
+  "version": "2.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./site-tools": "./src/site-tools.ts"
+  },
+  "dependencies": {
+    "@voxel-studio/schematic": "workspace:*",
+    "@voxel/core": "workspace:*",
+    "@voxel/masterplan": "workspace:*",
+    "@voxel/mod-resources": "workspace:*",
+    "@voxel/world-save": "workspace:*"
+  }
+}

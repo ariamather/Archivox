@@ -1,40 +1,66 @@
-import { matchesActiveHead, sameProjectScene } from "./project/confirmedHead.ts";
-export { sameProjectScene } from "./project/confirmedHead.ts";
-export { preparedDigest } from "./projectReplayGuard.ts";
-import { bindPreparedGuards, preparedDigest, projectReceiptResult } from "./projectReplayGuard.ts";
-import { preparePersistenceBytes, recoveryFields } from "./projectPersistenceWorker.ts";
-import type { ProjectDomainWrite } from "./projectPersistenceRows.ts";
-import { tracePersistence } from "./project/sessionPerformance.ts";
-import { SceneOverlay, exportPatchEdit, type SceneEditSnapshot, type SceneHistory, type ScenePatch } from "../../../packages/core/src/index.ts";
+import { type SceneHistory, type ScenePatch, type SceneOverlay } from "../../../packages/core/src/index.ts";
+import { sameSceneHead } from "../../../packages/core/src/renderProtocol.ts";
 import { sameWorkflowValue } from "../../../packages/core/src/workflowScene.ts";
-import { libraryStorage } from "./libraryStorage.ts";
+import { bindColdHistoryHead, hydrateProjectRecordHistory, preparedHistoryDraft } from "./historyMove.ts";
+import { type ProjectLiveScope, checkProjectLiveScope } from "./projectStore/scope.ts";
+import type { ProjectLiveReader } from "./projectStore/session.ts";
+import { getProjectStorageOperations } from "./projectStore/binding.ts";
+import { matchesProjectRecordReply, type ProjectRecordSubmission } from "./projectStore/commit.ts";
 import {
-  encodeProjectCommit, projectMutationFromPatch, projectHeadToken,
-  replayProjectHistory, type ProjectCommitInput, type ProjectCommitReceipt, type ProjectCommitResult, type ProjectHead,
-  type ProjectPayload, type ProjectRefs, type ProjectSummaryFields,
-} from "./projectPersistenceProtocol.ts";
-
-type Winner = Extract<ProjectCommitResult, { status: "conflict" }>["current"];
+  projectHeadToken, sameProjectExpected, type Commit, type Expected, type ProjectCommitReceipt, type ProjectHead,
+} from "./projectStore/records.ts";
 
 export class ProjectConflictError extends Error {
   readonly code = "project_conflict";
 
-  constructor(readonly current: Winner, message = "另一个窗口已更新该工程。请重新载入，或将未保存改动另存为副本。") {
-    super(message);
+  readonly current: Expected | null;
+  constructor(current: Expected | null, message = "另一个窗口已更新该工程。请重新载入，或将未保存改动另存为副本。", cause?: unknown) {
+    super(message, { cause });
+    this.current = current;
   }
 }
 
-export function projectConflict(row: ProjectHead | undefined, message?: string) {
-  return new ProjectConflictError(row ? projectHeadToken(row) : null, message);
+export class ProjectWriteSupersededError extends ProjectConflictError {}
+
+export class ProjectWriteUnconfirmedError extends Error {
+  readonly code = "result_unknown";
+
+  readonly write: Commit;
+  constructor(write: Commit, cause?: unknown) {
+    super("工程提交结果尚未确认。", { cause });
+    this.write = write;
+  }
+}
+
+export class ProjectOperationReuseError extends Error {
+  constructor() { super("该操作 ID 已用于不同的改动请求。"); }
+}
+
+export function projectConflict(row: ProjectHead | null | undefined, message?: string, cause?: unknown) {
+  return new ProjectConflictError(row ? projectHeadToken(row) : null, message, cause);
+}
+
+export function sameProjectScene(a: ProjectHead, b: ProjectHead) {
+  return a.id === b.id && a.lineage === b.lineage && a.baseRoot === b.baseRoot &&
+    sameProjectExpected({ ...a, generation: b.generation }, b) && a.latestVersion === b.latestVersion &&
+    a.checkpoint?.hash === b.checkpoint?.hash &&
+    a.refs.baseMetadata.hash === b.refs.baseMetadata.hash &&
+    a.refs.cursorNode?.hash === b.refs.cursorNode?.hash && a.refs.tip?.hash === b.refs.tip?.hash &&
+    a.refs.parts?.hash === b.refs.parts?.hash && a.refs.workflow?.hash === b.refs.workflow?.hash;
+}
+
+export function matchesSavedHead(current: ProjectHead | null | undefined, head: ProjectHead): boolean {
+  return current?.id === head.id && sameWorkflowValue(current, head);
 }
 
 /** A file adapter must still target the captured scene after the receipt CAS. */
-export async function verifySavedHead(head: ProjectHead) {
-  const current = await libraryStorage().projectHead(head.id);
-  if (!matchesActiveHead(current, head)) throw projectConflict(current);
+export async function verifySavedHead(head: ProjectHead, scope: ProjectLiveScope) {
+  const ops = await getProjectStorageOperations();
+  const current = await ops.readHead(head.id, scope);
+  if (!matchesSavedHead(current, head)) throw projectConflict(current);
 }
 
-export function requireGeneration(row: ProjectHead | undefined, generation?: number): ProjectHead {
+export function requireGeneration(row: ProjectHead | null | undefined, generation?: number): ProjectHead {
   if (generation !== undefined && row?.generation !== generation) throw projectConflict(row);
   if (!row) throw new Error("此工程已无法打开。");
   return row;
@@ -53,173 +79,64 @@ export interface ConfirmedSceneWrite {
   head: ProjectHead;
   patch: ScenePatch;
   receipt: ProjectCommitReceipt;
+  /** The producer's original staged overlay on the caller's confirmed history. */
+  overlay: SceneOverlay;
+  rebase?: Readonly<{ before: ProjectHead; successor: ProjectLiveReader }>;
 }
 
-export function projectHeadAfterWrite(head: ProjectHead, receipt: ProjectCommitReceipt, options: {
-  updated: number;
-  patch?: ScenePatch;
-  summary?: Partial<Omit<ProjectSummaryFields, "updated">>;
-  refs?: Partial<ProjectRefs>;
-  moveTitle?: string;
-}): ProjectHead {
-  const { patch, updated, summary, moveTitle, refs } = options;
-  if (!receipt.before || !receipt.after || receipt.projectId !== head.id ||
-      receipt.before.generation !== head.generation || !sameProjectScene(receipt.before, head)) throw projectConflict(head);
-  if (receipt.before.generation === receipt.after.generation) return head;
-  const title = patch?.kind === "move" ? moveTitle ?? head.summary.title :
-    patch?.edit.meta?.title?.after ?? summary?.title ?? head.summary.title;
-  return { ...head, ...refs, ...receipt.after, summary: { ...head.summary, ...summary, title, updated },
-    cursor: patch?.to.cursor ?? head.cursor, blockRevision: patch?.to.blockRevision ?? head.blockRevision,
-    latestEditId: patch?.kind === "append" ? receipt.after.headEditId : head.latestEditId };
+/** Publish the replay object produced by the S1 history worker. */
+export function stageProjectPatch(overlay: SceneOverlay, patch: ScenePatch, history: SceneHistory) {
+  const prepared = preparedHistoryDraft(patch, history);
+  if (patch.kind !== "move" || !prepared) throw new Error("The move does not have an authenticated replay.");
+  return overlay.stagePreparedMove(patch, prepared.overlay);
 }
 
-export function stageProjectPatch(overlay: SceneOverlay, patch: ScenePatch) {
-  const edit = exportPatchEdit(patch);
-  return edit ? overlay.stageEdit({
-    ...edit, blocks: edit.blocks.map(({ entity, ...block }) => entity === undefined ? block : { ...block, entity: Uint8Array.from(entity) }),
-  }) : overlay.stageMove(patch.to.cursor);
+export function projectPatchPredecessor(head: ProjectHead, write: ConfirmedSceneWrite): ProjectHead | undefined {
+  const { receipt, rebase } = write;
+  if (!rebase) return sameProjectExpected(head, receipt.before) ? head : undefined;
+  const { before, successor } = rebase;
+  if (before.generation > head.generation && before.generation + 1 === write.head.generation &&
+      sameProjectScene(head, before) && sameProjectExpected(before, receipt.before) &&
+      successor.committedOpId === receipt.opId && matchesSavedHead(successor.head, write.head)) return before;
 }
 
-/** Applies a matching committed domain patch to the caller's confirmed history without reloading the base. */
 export function confirmProjectPatch(current: ConfirmedProjectScene, write: ConfirmedSceneWrite): boolean {
   const { history, head } = current;
-  if (head.id !== write.head.id || !write.receipt.before || head.generation !== write.receipt.before.generation ||
-      !sameProjectScene(head, write.receipt.before) || !sameWorkflowValue(history.head, write.patch.from)) return false;
-  const overlay = new SceneOverlay(history);
-  const staged = stageProjectPatch(overlay, write.patch);
-  if (!staged || !sameWorkflowValue(staged, write.patch)) return false;
-  overlay.confirm(staged);
+  const { overlay, patch, receipt } = write;
+  const before = projectPatchPredecessor(head, write);
+  if (!before || head.id !== write.head.id || receipt.projectId !== head.id ||
+      !sameProjectExpected(write.head, receipt.after) || !sameSceneHead(history.head, patch.from) ||
+      !overlay.belongsTo(history) || overlay.nextPending !== patch) return false;
+  if (before !== head) history.adoptColdHead(bindColdHistoryHead(before));
+  overlay.confirm(patch, bindColdHistoryHead(write.head));
   return true;
 }
 
 export function matchingProjectHistory(head: ProjectHead, cached: ConfirmedProjectScene) {
-  const { history } = cached;
-  if (head.id !== cached.head.id || !sameProjectScene(head, cached.head) ||
-      history.revision !== head.revision || history.version !== head.cursor || history.blockRevision !== head.blockRevision) throw projectConflict(head);
-  return history;
+  if (!matchesSavedHead(cached.head, head) || !sameSceneHead(cached.history.head, head)) throw projectConflict(head);
+  return cached.history;
 }
 
-export async function confirmedProjectHistory(head: ProjectHead, cached?: ConfirmedProjectScene): Promise<SceneHistory> {
+export async function confirmedProjectHistory(head: ProjectHead, cached: ConfirmedProjectScene | undefined,
+  scope: ProjectLiveScope): Promise<SceneHistory> {
+  checkProjectLiveScope(scope);
   if (cached) return matchingProjectHistory(head, cached);
-  const rows = await libraryStorage().projectHistory({ projectHistory: head.id });
-  if (!rows || rows.head.generation !== head.generation || !sameProjectScene(rows.head, head)) throw projectConflict(rows?.head);
-  return replayProjectHistory(rows);
-}
-
-export async function readProjectPayload<K extends ProjectPayload["kind"]>(id: string, kind: K, head?: ProjectHead) {
-  const storage = libraryStorage();
-  const payload = await storage.projectPayload(id);
-  if (!payload || payload.kind !== kind) {
-    if (head) {
-      const winner = await storage.projectHead(head.id);
-      if (!winner || winner.generation !== head.generation || !sameProjectScene(winner, head)) throw projectConflict(winner);
-    }
-    throw new Error(`工程附件记录损坏：${id}`);
-  }
-  return payload as Extract<ProjectPayload, { kind: K }>;
-}
-
-export interface PreparedProjectWrite {
-  readonly projectId: string;
-  readonly opId: string;
-  readonly encoded: string;
-  readonly guarded?: boolean;
-}
-
-export class ProjectWriteUnconfirmedError extends Error {
-  readonly code = "result_unknown";
-
-  constructor(readonly write: PreparedProjectWrite, cause: unknown) {
-    super(cause instanceof Error && cause.message ? `工程提交结果尚未确认。${cause.message}` : "工程提交结果尚未确认。", { cause });
-  }
-}
-
-class ProjectOperationReuseError extends Error {
-  constructor() { super("该操作 ID 已用于不同的改动请求。"); }
-}
-
-export function prepareProjectWrite(request: Omit<ProjectCommitInput, "formatVersion">): PreparedProjectWrite {
-  return bindPreparedGuards({ projectId: request.projectId, opId: request.opId, encoded: encodeProjectCommit({ formatVersion: 2, ...request }),
-    ...(request.expectedWorkflow !== undefined && { guarded: true }) }, request);
-}
-
-export async function prepareProjectWriteAsync(request: Omit<ProjectCommitInput, "formatVersion">, rows?: ProjectDomainWrite[]): Promise<PreparedProjectWrite> {
-  const start = performance.now();
-  const bytes = await preparePersistenceBytes({ formatVersion: 2, ...request }, rows);
-  tracePersistence("prepare", request, start, bytes.encoded.length);
-  return Object.assign(bytes, { projectId: request.projectId, opId: request.opId, guarded: request.expectedWorkflow !== undefined });
-}
-
-export async function recoverProjectWrite(prepared: PreparedProjectWrite | Promise<PreparedProjectWrite>): Promise<ProjectCommitReceipt | undefined> {
-  const write = await prepared;
-  const { guards, digest } = await recoveryFields(write);
-  const storage = libraryStorage();
-  const context = guards ? await storage.guardedReceipt(write.projectId, write.opId)
-    : { current: null, receipt: await storage.projectCommitReceipt(write.projectId, write.opId) };
-  if (!context.receipt) return;
-  const result = projectReceiptResult(guards, digest ?? await preparedDigest(write), context);
-  if (result?.status === "opIdReused") throw new ProjectOperationReuseError();
-  return result?.status === "replayed" ? result.receipt : undefined;
-}
-
-/** After an unknown response, consult the durable receipt and use the original bytes on any resend. */
-export async function submitProjectWrite(write: PreparedProjectWrite, verifyRetry?: () => void): Promise<ProjectCommitResult> {
-  const storage = libraryStorage();
-  const send = async () => {
-    const start = performance.now();
-    const result = await storage.commitProject(write.encoded);
-    tracePersistence("receipt", write, start, write.encoded.length);
-    return result;
-  };
+  const ops = await getProjectStorageOperations();
+  const reader = await ops.openReader(head, scope);
   try {
-    return await send();
-  } catch {
-    try {
-      // A guarded retry revalidates the original bytes in the write transaction.
-      const receipt = write.guarded ? undefined : await recoverProjectWrite(write);
-      if (receipt) return { status: "replayed", receipt };
-    } catch (error) {
-      if (error instanceof ProjectOperationReuseError) return { status: "opIdReused" };
-      throw new ProjectWriteUnconfirmedError(write, error);
-    }
-    try {
-      verifyRetry?.();
-    } catch (error) {
-      throw new ProjectWriteUnconfirmedError(write, error);
-    }
-    try {
-      return await send();
-    } catch (secondError) {
-      try {
-        const receipt = await recoverProjectWrite(write);
-        if (receipt) return { status: "replayed", receipt };
-      } catch (error) {
-        if (error instanceof ProjectOperationReuseError) return { status: "opIdReused" };
-        throw new ProjectWriteUnconfirmedError(write, error);
-      }
-      throw new ProjectWriteUnconfirmedError(write, secondError);
-    }
+    const history = await hydrateProjectRecordHistory(reader, scope.signal);
+    checkProjectLiveScope(scope);
+    return history;
+  } finally {
+    await reader.release();
   }
 }
 
-export function requireProjectCommit(result: ProjectCommitResult, message?: string) {
+export function requireProjectCommit(result: ProjectRecordSubmission, input: Commit, message?: string): ProjectCommitReceipt {
   if (result.status === "conflict") throw new ProjectConflictError(result.current, message);
   if (result.status === "opIdReused") throw new ProjectOperationReuseError();
   if (result.status === "invalid") throw new Error(result.message);
+  if (result.status === "superseded") throw new ProjectWriteSupersededError(null, message);
+  if (!("receipt" in result) || !matchesProjectRecordReply(input, result.receipt)) throw new ProjectWriteUnconfirmedError(input);
   return result.receipt;
-}
-
-export function patchMutation(
-  head: ProjectHead, patch: ScenePatch, options: Parameters<typeof projectMutationFromPatch>[2],
-) {
-  return projectMutationFromPatch(head, patch, patch.kind === "move" ? { updated: options.updated } : {
-    ...options, nodeId: options.nodeId ?? crypto.randomUUID(),
-    branchId: patch.from.cursor < patch.from.latestVersion ? options.branchId ?? crypto.randomUUID() : undefined,
-  }, immutableEditForWrite);
-}
-
-// ScenePatch freezes its serialized delta. The write path only reads it during
-// encoding or structured clone. General protocol callers still receive an owned copy.
-function immutableEditForWrite(patch: Extract<ScenePatch, { kind: "append" }>) {
-  return patch.edit as SceneEditSnapshot;
 }

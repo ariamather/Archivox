@@ -8,6 +8,8 @@ import { defaultWorkflowSeed, type WorkflowSeed } from "../workflowBoardModel.ts
 import { workflowMarker, type ExecutionRow } from "../workflowExecutionStorage.ts";
 import { freePlotCreationIssue } from "../workflowFreePlot.ts";
 import { approvedViewPosition, workflowReview } from "../workflowSavedViews.ts";
+import { projectWorkflowReviewHistory, workflowHistoryRead } from "../workflowHistoryRead.ts";
+import { confirmedSummaryHistory } from "../project/confirmedHistory.ts";
 import type { WorkflowBoardBounds, WorkflowBoardProps, WorkflowBoardSnapshot } from "./workflowBoardState.ts";
 import { useWorkflowRun, type ReadWorkflowBuild, type WorkflowSession } from "./useWorkflowRun.ts";
 import { useWorkflowStage, type WorkflowStageIntents } from "./useWorkflowStage.ts";
@@ -39,13 +41,6 @@ function matchingBoardScope(bounds: BoundBoardScope | undefined, project: Workfl
   if (bounds?.projectId === project.id && bounds.revision === project.generation) return bounds;
 }
 
-function canReadApprovedViews(project: WorkflowProject, row: ExecutionRow | undefined, marker: string, report: WorkflowInspectionReport) {
-  if (!row) return false;
-  const review = workflowReview(row, report.nodeId);
-  return !!review?.approval && review.report === report && approvedViewPosition(row, report.nodeId,
-    review.approval, project.history, project.generation, marker) !== undefined;
-}
-
 export function useWorkflowHost({ project, handle, blocked, catalog, blockPreviews, acquireRead, readBoundBuild, stage: intents, setError }: {
   project?: WorkflowProject; handle?: WorkflowSession; blocked: boolean; acquireRead: (session: string) => Publication; readBoundBuild: ReadWorkflowBuild;
   stage: WorkflowStageIntents; setError: (message: string) => void;
@@ -75,6 +70,22 @@ export function useWorkflowHost({ project, handle, blocked, catalog, blockPrevie
   const marker = history ? workflowMarker(history) : "";
   const stale = Boolean(run && (run.baseMarker !== marker ||
     read.row?.execution && read.row.execution.generation !== project?.generation));
+  const { bindReadScope } = service;
+  const canReadApprovedViews = useCallback(async (report: WorkflowInspectionReport, signal: AbortSignal) => {
+    const row: ExecutionRow | undefined = read.row;
+    if (!row || !handle || !history) return false;
+    const review = workflowReview(row, report.nodeId);
+    if (!review?.approval || review.report !== report) return false;
+    const scope = bindReadScope(signal);
+    const { snapshot } = acquireRead(handle.id);
+    if (snapshot.workflow?.runVersion !== row.run.runVersion || snapshot.workflow?.runId !== row.run.runId ||
+        snapshot.head.generation !== project?.generation || snapshot.cursor !== history.version ||
+        snapshot.historyRevision !== history.revision) return false;
+    const { head } = snapshot;
+    const projected = await projectWorkflowReviewHistory(row, confirmedSummaryHistory(snapshot), head.generation,
+      workflowHistoryRead(head, scope), report.nodeId);
+    return approvedViewPosition(row, report.nodeId, review.approval, projected, head.generation, marker) !== undefined;
+  }, [read.row, handle, history, bindReadScope, acquireRead, marker, project?.generation]);
 
   const stage = useWorkflowStage({ generation: project?.generation, scene, run, stale,
     intents, isCurrent: () => handle?.isCurrent() === true });
@@ -109,9 +120,10 @@ export function useWorkflowHost({ project, handle, blocked, catalog, blockPrevie
       floor: { scene: project.history, size: project.size, blockPreviews, templateDataVersion: project.document?.dataVersion },
     },
     actions: {
-      call: service.call, guards: service.guards, readAdvanceScope: service.readAdvanceScope, readModelInput, setSeed,
-      canReadApprovedViews: report => canReadApprovedViews(project, read.row, marker, report),
-      reload: () => void service.reload(),
+      call: service.call, guards: service.guards, readAdvanceScope: service.readAdvanceScope, bindReadScope: service.bindReadScope,
+      readModelInput, setSeed,
+      canReadApprovedViews,
+      reload: service.refreshBoard,
       archive: service.archive,
       unlock: () => service.unlock(() => setSeed(undefined)),
     },

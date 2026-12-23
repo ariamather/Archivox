@@ -7,7 +7,7 @@ import "./block-template.css";
 
 type Props = {
   block: SceneBlock;
-  onApply: (next: SceneBlock, expected: SceneBlock) => void | Promise<void>;
+  onApply: (next: SceneBlock, expected: SceneBlock, prepared: TemplateEdit) => void | Promise<void>;
   disabled?: boolean;
 };
 
@@ -68,13 +68,13 @@ function TemplateDraft({ block, data, disabled, onApply, isCurrent }: Props & { 
     setError("");
     setWorking(true);
     try {
-      const prepared = { ...draft, cells: structuredClone(draft.cells), turns };
+      const prepared = { ...structuredClone(draft), turns };
       for (const edit of Object.values(prepared.cells ?? {})) {
         if (edit.material === "") edit.material = blockTemplate(block.state)!.storage.defaultMaterial;
         if (edit.itemId === "") delete edit.itemId;
       }
       const next = await editTemplateBlock(block, prepared);
-      if (isCurrent()) await onApply(next, block);
+      if (isCurrent()) await onApply(next, block, prepared);
     } catch (failure) {
       if (isCurrent()) setError(problem(failure));
     } finally {

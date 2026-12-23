@@ -4,12 +4,12 @@ import type { Position, SceneBlock } from "../../core/src/index.ts";
 import { acceptsBlockProperty, ownValue, parseBlockState } from "../../mod-resources/src/blockstates.ts";
 import type { BlockRotationCatalogEntry } from "../../mod-resources/src/state-rotation.ts";
 import catalogData from "../../schematic/src/data/genmc-java.json" with { type: "json" };
-import { AIR, blockState, stateParts } from "../../schematic/src/exchange-common.ts";
-import { BuildEditError, buildProjectBounds, maxStateLength, recordBuildChange, type BuildEditDiff } from "./build-edit.ts";
+import { AIR, blockState, stateParts } from "@voxel-studio/schematic/nbt";
+import { BuildEditError, buildGrowth, maxStateLength, recordBuildChange, type BuildEditDiff } from "./build-edit.ts";
 import { checkEditBinding, contains, containsCorners, editInteger, inEditMask, invertedCorners, readEditBinding, readEditList,
   readEditRecord, readEditText, readPosition, requireConstructionScene, type BlockRange, type EditBinding, type ScopedEditContext } from "./index.ts";
 
-import { maxPlacedBlocks, maxPlotAxis, maxPlotCells } from "./build-limits.ts";
+import { maxPlacedBlocks } from "./build-limits.ts";
 
 export const maxBuildOperations = 1_024;
 export const maxVisitedBuildCells = 2_097_152;
@@ -181,22 +181,19 @@ function cover(range: BlockRange, from: Position, to: Position) {
 }
 
 /** Evaluates the batch in request order and returns a single edit without changing the scene. */
-export function planBuildOperations(context: ScopedEditContext, value: unknown): { changes: SceneBlock[]; diff: BuildEditDiff } {
+export function planBuildOperations(context: ScopedEditContext, value: unknown) {
   const request = parseBuildOperationsRequest(value, undefined, context.blockCatalog);
   checkEditBinding(context, request);
-  const selection = context.writeRange ?? context.selection;
-  const mask = context.writeRange ? context.writeMask : context.selectionMask;
+  const { selection, selectionMask, writeRange, writeMask } = context;
   requireConstructionScene(context);
 
-  const plot = context.expandable ? buildProjectBounds({ width: maxPlotAxis, height: maxPlotAxis, length: maxPlotAxis }) : context.projectBounds;
-  const extent = { ...context.projectBounds.max };
   const first = request.operations[0].from;
   const range = { min: { ...first }, max: { ...first } };
   const cells = new Map<string, { position: Position; before?: SceneBlock; initial: string; current: string }>();
   for (const operation of request.operations) {
     const { from, block } = operation;
     const to = operationEnd(operation);
-    if (!containsCorners(plot, from, to)) {
+    if (!context.expandable && !containsCorners(context.projectBounds, from, to)) {
       throw new BuildEditError("position_outside_project", "Construction corners must stay inside the local project bounds.");
     }
     cover(range, from, to);
@@ -213,8 +210,9 @@ export function planBuildOperations(context: ScopedEditContext, value: unknown):
           const before = cell ? cell.before : context.scene.blockAt(position);
           const current = cell?.current ?? comparableBuildState(before, context.blockCatalog);
           if (operation.type === "replace" && current !== operation.match) continue;
-          if (selection && !contains(selection, position) || !inEditMask(mask, key)) {
-            throw new BuildEditError("position_outside_selection", `Position (${key}) is outside the active write selection.`);
+          if (selection && !contains(selection, position) || !inEditMask(selectionMask, key) ||
+              writeRange && !contains(writeRange, position) || !inEditMask(writeMask, key)) {
+            throw new BuildEditError("position_outside_selection", `Position (${key}) is outside the active write selection. Expand the selection or resize explicitly.`);
           }
           if (before?.entity !== undefined && (current !== block || block === AIR)) {
             throw new BuildEditError("block_entity_protected", `Position (${key}) contains a protected block entity.`);
@@ -240,17 +238,9 @@ export function planBuildOperations(context: ScopedEditContext, value: unknown):
     }
     recordBuildChange(diff, position, before?.state ?? null, current === AIR ? null : current, initial === AIR);
     changes.push({ ...position, state: current });
-    if (context.expandable && current !== AIR) {
-      extent.x = Math.max(extent.x, position.x);
-      extent.y = Math.max(extent.y, position.y);
-      extent.z = Math.max(extent.z, position.z);
-    }
   }
   if ((context.scene.blockCount ?? context.scene.blocks().length) + diff.placed - diff.erased > maxPlacedBuildBlocks) {
     throw new RangeError("The build exceeds 10,000,000 placed blocks.");
   }
-  if (context.expandable && rangeVolume({ min: plot.min, max: extent }) > maxPlotCells) {
-    throw new RangeError(`The expanded plot would exceed ${maxPlotCells} cells.`);
-  }
-  return { changes, diff };
+  return { changes, diff, growth: buildGrowth(context, changes) };
 }

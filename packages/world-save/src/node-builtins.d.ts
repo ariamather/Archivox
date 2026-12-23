@@ -1,5 +1,9 @@
 // This workspace doesn't install @types/node. Declare the subset used by the Node-only sink.
 declare module "node:fs/promises" {
+  export function open(path: string, flag: "wx"): Promise<{
+    write(bytes: Uint8Array, offset: number, length: number, position: number): Promise<{bytesWritten: number}>;
+    close(): Promise<void>;
+  }>;
   export function lstat(path: string): Promise<unknown>;
   export function mkdir(path: string): Promise<void>;
   export function mkdir(path: string, options: { recursive: true }): Promise<string | undefined>;

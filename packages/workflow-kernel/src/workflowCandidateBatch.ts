@@ -4,7 +4,7 @@ import { sameEntity } from "../../core/src/sceneOverlay.ts";
 import { list } from "../../core/src/workflowGeometry.ts";
 import type { WorkflowCandidate, WorkflowSceneState } from "../../core/src/workflow.ts";
 import { comparableBuildState } from "../../agent-tools/src/build-operations.ts";
-import { AIR } from "../../schematic/src/exchange-common.ts";
+import { AIR } from "@voxel-studio/schematic/nbt";
 import { buildPositionKey, compareBuildPositions } from "./buildInspection.ts";
 import { programBlockMap, programLimits } from "./agentProgramsModel.ts";
 import { netBaseTemplateEntities } from "./workflowTemplateEntities.ts";

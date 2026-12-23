@@ -2,10 +2,12 @@ import { useContext, useEffect, useRef, useState } from "react";
 import type { WorkflowDelivery } from "../../../packages/core/src/workflow.ts";
 import type { WorkflowCall } from "./workflowEndpoint.ts";
 import type { reportMetadata } from "./workflowArtifacts.ts";
-import { savedAssessmentReport } from "./workflowBoardAssessment.ts";
+import { readBoardAssessmentStamp, savedAssessmentReport } from "./workflowBoardAssessment.ts";
 import { assertWorkflowResult } from "./workflowBoardReview.ts";
 import { inspectionReasonText, WorkflowWalkReport } from "./WorkflowBoardReport.tsx";
 import { FloorSceneContext, WorkflowFloorPicker } from "./WorkflowFloorPicker.tsx";
+import type { WorkflowBoardActions, WorkflowBoardSnapshot } from "./workflow/workflowBoardState.ts";
+import { checkProjectLiveScope } from "./projectStore/scope.ts";
 
 type Walk = Extract<WorkflowDelivery, { kind: "walkable" }>;
 type SceneResult = { report?: ReturnType<typeof reportMetadata>; message?: string };
@@ -82,23 +84,24 @@ export function walkQuery(data: FormData) {
     ({ id, name: names[i], feet: feet.slice(i * 3, i * 3 + 3) })) };
 }
 
-export function WorkflowSceneWalk({ call, disabled, runAction, revision }: {
-  call: WorkflowCall; disabled: boolean; revision: number;
+export function WorkflowSceneWalk({ call, disabled, runAction, head, bindReadScope }: {
+  call: WorkflowCall; disabled: boolean; head: WorkflowBoardSnapshot["head"]; bindReadScope: WorkflowBoardActions["bindReadScope"];
   runAction: (label: string, task: (signal: AbortSignal) => Promise<void>) => Promise<boolean>;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const request = useRef(0);
+  const pending = useRef<AbortController>(undefined);
   const [result, setResult] = useState<SceneResult>();
   const report = result?.report;
-  function clearResult() { request.current++; setResult(undefined); }
+  function clearResult() { pending.current?.abort(); request.current++; setResult(undefined); }
   useEffect(() => {
-    if (typeof BroadcastChannel !== "function") return;
-    const library = new BroadcastChannel("voxel-material-library");
-    library.onmessage = () => {
+    const library = typeof BroadcastChannel === "function" ? new BroadcastChannel("voxel-material-library") : undefined;
+    if (library) library.onmessage = () => {
+      pending.current?.abort();
       request.current++;
       setResult(previous => previous && { message: staleMessage });
     };
-    return () => library.close();
+    return () => { pending.current?.abort(); request.current++; library?.close(); };
   }, []);
   return <>
     <button type="button" disabled={disabled} onClick={() => { clearResult(); dialog.current?.showModal(); }}>检查通行</button>
@@ -107,26 +110,34 @@ export function WorkflowSceneWalk({ call, disabled, runAction, revision }: {
         event.preventDefault();
         const assessment = walkQuery(new FormData(event.currentTarget));
         const id = ++request.current;
+        pending.current?.abort();
+        const lifetime = new AbortController();
+        pending.current = lifetime;
         void runAction("正在检查通行", async signal => {
           setResult({ message: "正在检查通行…" });
           try {
-            const response = await call("workflow.get", { assessment }, "user", signal);
-            assertWorkflowResult(response);
-            const report = await savedAssessmentReport(response, revision);
-            signal.throwIfAborted();
+            const scope = bindReadScope(AbortSignal.any([signal, lifetime.signal]));
+            const stamp = await readBoardAssessmentStamp(head, scope);
+            let report;
+            if (stamp) {
+              const response = await call("workflow.get", { assessment }, "user", scope.signal);
+              assertWorkflowResult(response);
+              report = await savedAssessmentReport(response, head.marker, stamp, scope);
+            }
+            checkProjectLiveScope(scope);
             if (id !== request.current) return;
             setResult(report ? { report } : { message: staleMessage });
           } catch (error) {
             if (id !== request.current) return;
             setResult({ message: String(error) });
             throw error;
-          }
+          } finally { if (pending.current === lifetime) pending.current = undefined; }
         });
       }}>
         <h3>已保存场景 · 检查通行</h3>
         <fieldset disabled={disabled}><WalkFields onEdit={clearResult} /><button type="submit" className="workflow-primary">运行检查</button></fieldset>
         <p role="status">{result?.message}</p>
-        {report && <><p>场景版本 {revision} · {report.verdict.eligible ? "检查通过" : inspectionReasonText(report.verdict.reasons)}</p>
+        {report && <><p>场景版本 {head.generation} · {report.verdict.eligible ? "检查通过" : inspectionReasonText(report.verdict.reasons)}</p>
           <WorkflowWalkReport assessment={report.assessment} /></>}
         <button type="button" onClick={() => dialog.current?.close()}>关闭</button>
       </form>

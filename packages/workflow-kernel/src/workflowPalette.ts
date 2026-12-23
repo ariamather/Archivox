@@ -3,7 +3,7 @@ import type { RolePaletteBinding, SemanticPlan } from "../../core/src/workflow.t
 import { compareWorkflowText, list } from "../../core/src/workflowGeometry.ts";
 import { materialRole, materialRoleLimit } from "../../core/src/workflowModules/shared.ts";
 import { normalizeBuildBlockState, type BuildBlockCatalog } from "../../agent-tools/src/build-operations.ts";
-import { blockState, stateParts } from "../../schematic/src/exchange-common.ts";
+import { blockState, stateParts } from "@voxel-studio/schematic/nbt";
 import { assertOccupiedCopycatByte } from "../../mod-resources/src/template-profiles.ts";
 import { blockCatalogData } from "./blockCatalogData.ts";
 import { getAgentBlockFamily, isLocalFullCube, materialBlockId, readAgentVoxelPalette } from "./agentMaterialsCatalog.ts";

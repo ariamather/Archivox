@@ -4,15 +4,16 @@ import { appendIndexed, compareRowPositions, lowerBound, choice, guideLimit, int
   readOptional, readOptionalField, readSha256, uniqueBy, workflowExtents } from "./workflowGeometry.ts";
 
 const statePattern = /^[a-z0-9_.-]+:[a-z0-9_./-]+(?:\[[^=[\],\s]+=[^=[\],\s]+(?:,[^=[\],\s]+=[^=[\],\s]+)*\])?$/u;
-const spanLimit = 1_500_000;
-const cellLimit = 10_000_000;
+export const ownershipSpanLimit = 1_500_000;
+export const ownershipCellLimit = 10_000_000;
 export const ownershipFields = Object.freeze({
   part: Object.freeze(["partId", "guideId", "engineVersion", "seed", "inputHash", "historyMarker", "spans"]),
   span: Object.freeze(["start", "length", "state", "priority", "under", "entityHash"]),
+  start: Object.freeze(["x", "y", "z"]),
   layer: Object.freeze(["state", "partId", "priority"]),
 });
 
-function blockState(input: unknown, path: string): string {
+export function readOwnershipBlockState(input: unknown, path: string): string {
   const state = label(input, path, 2048);
   if (statePattern.exec(state)?.[0] !== state) invalid(path, "invalid block state");
   return state;
@@ -39,16 +40,16 @@ export function validatePartOwnership(input: unknown, size?: WorkflowSize): Part
   const records = readList(input, "ownership", guideLimit * 4, (entry, path): PartOwnershipRecord => {
     const value = object(entry, path, ownershipFields.part);
     const partId = label(value.partId, `${path}.partId`);
-    const spans = readList(value.spans, `${path}.spans`, spanLimit - allSpans.length, (entry, row): OwnedSpan => {
+    const spans = readList(value.spans, `${path}.spans`, ownershipSpanLimit - allSpans.length, (entry, row): OwnedSpan => {
       const span = object(entry, row, ownershipFields.span);
       const start = position(span.start, `${row}.start`, extents);
       const length = integer(span.length, `${row}.length`, 1, extents.x - start.x);
       cells += length;
-      if (cells > cellLimit) invalid("ownership", "owned cell limit exceeded");
+      if (cells > ownershipCellLimit) invalid("ownership", "owned cell limit exceeded");
       const owners = new Set([partId]);
       const under = readList(span.under, `${row}.under`, 64, (entry, path): OwnedSpan["under"][number] => {
         const layer = object(entry, path, ownershipFields.layer);
-        const state = blockState(layer.state, `${path}.state`);
+        const state = readOwnershipBlockState(layer.state, `${path}.state`);
         const result: OwnedSpan["under"][number] = { state };
         readOptionalField(layer, "partId", path + ".partId", (raw, at) => {
           result.partId = label(raw, at);
@@ -62,7 +63,7 @@ export function validatePartOwnership(input: unknown, size?: WorkflowSize): Part
       });
       const { entityHash } = span;
       const digest = readOptional(entityHash, row + ".entityHash", (raw, at) => readSha256(raw, at, "expected a SHA-256 digest"));
-      const result = { start, length, state: blockState(span.state, `${row}.state`),
+      const result = { start, length, state: readOwnershipBlockState(span.state, `${row}.state`),
         priority: integer(span.priority, `${row}.priority`, Number.MIN_SAFE_INTEGER), under, ...(digest !== undefined && { entityHash: digest }) };
       allSpans.push(result);
       return result;

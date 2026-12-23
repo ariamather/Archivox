@@ -1,10 +1,12 @@
 import { RelayResultDelivery, relayToolError, type RetainDeliveryCheck } from "./agentRelayDelivery.ts";
+import { isRenderInvocation } from "../../relay/catalog.mjs";
 import { awaitCapture, captureDeadline, captureSignal, captureStopped, checkCapture } from "./agentCapture.ts";
+import { retireDesktopAgentEvent, type DesktopAgentEvent } from "./projectStore/desktopAdapter.ts";
 
-export type RelayCall = { id: string; name: unknown; args: unknown };
+export type RelayCall = { id: string; name: unknown; args: unknown; desktopEvent?: DesktopAgentEvent };
 export type RelayCallTransfer = { begin: () => void; cancel: () => void };
 export type AgentRelayDispatch = (name: unknown, args: unknown, signal: AbortSignal,
-  retain?: RetainDeliveryCheck, transfer?: RelayCallTransfer) => Promise<unknown>;
+  retain?: RetainDeliveryCheck, transfer?: RelayCallTransfer, event?: DesktopAgentEvent) => Promise<unknown>;
 
 type PendingCall = {
   controller: AbortController;
@@ -108,9 +110,12 @@ export function createRelayCalls({ signal: stopped, dispatch, post, onLost, vali
     const result = Promise.resolve().then(() => {
       if (!futureDeadline(startBy)) return tooLate;
       checkCapture(signal);
-      return dispatch(call.name, call.args, signal, delivery.retain, transferFor(call.id));
+      return dispatch(call.name, call.args, signal, delivery.retain, transferFor(call.id), call.desktopEvent);
     }).catch(relayToolError);
-    const entry: PendingCall = { controller, delivery, result, sending: false, signal, dispose: () => {},
+    const retire = () => {
+      if (call.desktopEvent) void retireDesktopAgentEvent(call.desktopEvent).catch(() => {});
+    };
+    const entry: PendingCall = { controller, delivery, result, sending: false, signal, dispose: retire,
       forgetAfter: finishBy ?? startBy + 120_000 };
     calls.set(call.id, entry);
     if (deadline) watchDeadline(call, entry, deadline);
@@ -118,10 +123,11 @@ export function createRelayCalls({ signal: stopped, dispatch, post, onLost, vali
   }
 
   function watchDeadline(call: RelayCall, entry: PendingCall, deadline: RenderDeadline) {
+    const retire = entry.dispose;
     function abort() {
       entry.dispose();
       if (calls.get(call.id) !== entry) return;
-      const retryRead = !deadline.signal.aborted && call.name === "scene_render" &&
+      const retryRead = !deadline.signal.aborted && isRenderInvocation(call.name, call.args) &&
         (call.args as { download?: unknown } | null)?.download !== true;
       calls.set(call.id, { finishBy: deadline.at, retryRead });
     }
@@ -129,6 +135,7 @@ export function createRelayCalls({ signal: stopped, dispatch, post, onLost, vali
     entry.dispose = () => {
       entry.signal.removeEventListener("abort", abort);
       deadline.dispose();
+      retire();
     };
     if (entry.signal.aborted) abort();
   }

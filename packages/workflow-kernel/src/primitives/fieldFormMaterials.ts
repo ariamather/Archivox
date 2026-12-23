@@ -1,7 +1,7 @@
 import { buildStateDomains } from "../../../agent-tools/src/build-operations.ts";
 import type { RolePaletteBinding } from "../../../core/src/workflow.ts";
 import { acceptsBlockProperty, ownValue } from "../../../mod-resources/src/blockstates.ts";
-import { blockState, stateParts } from "../../../schematic/src/exchange-common.ts";
+import { blockState, stateParts } from "@voxel-studio/schematic/nbt";
 import { programCache } from "../agentProgramsModel.ts";
 import type { workflowMaterials } from "../agentProgramsV2Model.ts";
 import { blockCatalogData } from "../blockCatalogData.ts";

@@ -1,4 +1,6 @@
 import { useLayoutEffect, useEffect, useState } from "react";
+import { SiteEntry } from "./site/SiteEntry.tsx";
+import { useHaloScene, useSiteWorkspace } from "./site/useSiteWorkspace.ts";
 import { WorkflowBoardPanel } from "./workflow/WorkflowBoardPanel.tsx";
 import { useWorkflowHost } from "./workflow/useWorkflowHost.ts";
 import type { ProjectSceneProjection } from "./projectSceneProjection.ts";
@@ -8,7 +10,7 @@ import { Icon } from "./StudioIcon";
 import { WorkbenchFrame, WorkbenchHeader, ProjectToolbar, WorkbenchFooter, WorkbenchLoading, ProjectSessionToast } from "./WorkbenchFrame";
 import { ProjectDialogs, ProjectFileInput, useProjectDialogState } from "./project/ProjectDialogs";
 import { useProjectLibrary, useProjectLibraryState } from "./project/useProjectLibrary.ts";
-import { useProjectFiles } from "./project/useProjectFiles.ts";
+import { projectDocumentReady } from "./project/documentStorage.ts";
 import { BuildStage } from "./editor/BuildStage.tsx";
 import { useEditorState } from "./editor/useEditorState.ts";
 import { preloadViewport, useViewportScene } from "./editor/viewportModel.ts";
@@ -19,17 +21,12 @@ import { useAgentMaterials } from "./agent/useAgentMaterials";
 const compactLayout = "(max-width: 830px)";
 
 export function App() {
+  const [storageFailed, setStorageFailed] = useState(false);
   const libraryState = useProjectLibraryState();
-  const session = useProjectSession(libraryState.updateProjectList);
+  const session = useProjectSession(libraryState.updateProjectList, libraryState.noteReadOnly);
   const { actions: projectActions, project, handle: sessionHandle, queueState, busy, saving, dirty, error, problem, setError, notice, setNotice } = session;
-  const dialogState = useProjectDialogState(session);
-  const { dialog, title, presentDialog } = dialogState;
-  function dismissDialog() {
-    dialogState.dismissDialog();
-    files.cancelImportPreview();
-  }
-  const files = useProjectFiles({ session, exportOptionsOpen: dialog === "export", activate,
-    presentImport: trigger => presentDialog("import", "", trigger), dismissDialog });
+  const dialogState = useProjectDialogState(session, activate);
+  const { dialog, title, presentDialog, dismissDialog, files, siteNavigation, requestProjects } = dialogState;
   const { saveExport, cancelPendingProjectExport } = files;
   const library = useProjectLibrary({ session, state: libraryState, activate, dismissDialog, clearDeletedProject: files.clearDeletedProject });
   const { switchAfterRemoval, projectActionsLocked } = library;
@@ -38,20 +35,15 @@ export function App() {
   const [showAgent, setShowAgent] = useState(true);
   const [graphDetails, setGraphDetails] = useState(false);
   const [graphAgent, setGraphAgent] = useState(false);
-  function requestProjects() {
-    if (!project && projectActions.readBlocked().busy) return;
-    dialogState.setShowArchived(false);
-    presentDialog("projects");
-  }
-
   function requestAssets() {
     if (!project) return;
     presentDialog("assets");
   }
 
   const materials = useAgentMaterials();
+  const site = useSiteWorkspace(session, activate, siteNavigation);
   const editor = useEditorState({ session, title, dismissDialog, saveExport,
-    isKeyboardBlocked: () => Boolean(dialog || files.historyExport || workflow.workspace.coversCanvas) });
+    isKeyboardBlocked: () => Boolean(dialog || workflow.workspace.coversCanvas) });
   const { query, circuit, perfToken, projectSession, toolsDisabled, editingDisabled } = editor;
   const { selected, asset: selection } = editor.selection;
   const { mode: view, layer, freeView, clip } = editor.view;
@@ -67,7 +59,7 @@ export function App() {
   const detailsVisible = workflowOpen ? graphDetails : showDetails;
   const agentVisible = workflowOpen ? graphAgent : showAgent;
   const candidateChanges = workflow.stage.candidateChanges;
-  const viewportScene = useViewportScene(projectSession, project?.history, candidateChanges ?? circuit.preview, perfToken);
+  const viewportScene = useHaloScene(useViewportScene(projectSession, project?.history, candidateChanges ?? circuit.preview, perfToken), site);
 
   function activate(opened: OpenProject, initial = 0, opening?: OpenMeasurement, recovered?: ProjectSceneProjection) {
     cancelPendingProjectExport();
@@ -83,7 +75,15 @@ export function App() {
   useEffect(() => {
     // Fetch the split module while the library and preferred project are opening.
     preloadViewport();
-    void projectActions.initialize(activate);
+    let mounted = true;
+    void projectDocumentReady().then(() => {
+      if (mounted) return projectActions.initialize(activate);
+    }, failure => {
+      if (!mounted) return;
+      setStorageFailed(true);
+      setError(failure instanceof Error ? failure.message : String(failure));
+    });
+    return () => { mounted = false; };
   }, []);
 
   useEffect(() => {
@@ -96,16 +96,12 @@ export function App() {
     return () => layout.removeEventListener("change", resetPanels);
   }, []);
 
-  function openWorkflow() {
-    workflow.workspace.openBoard();
-  }
-
   const metadata = project ? `${project.size.width} × ${project.size.height} × ${project.size.length}` : "";
 
   const coordinate = editor.selection.hover ?? selected;
   const layout = ["workspace", detailsVisible && "with-details", agentVisible && "with-agent",
     workflowOpen && "workflow-workspace", workflowOpen && workflowSplit && "workflow-split"].filter(Boolean).join(" ");
-  const atLibrary = dialog === "projects";
+  const atLibrary = Boolean(dialogState.libraryPage);
   const projectActionsDisabled = toolsDisabled || !project;
   const toast = project && !dialog && <ProjectSessionToast queue={queueState} problem={problem} notice={notice} busy={Boolean(busy)}
     overWorkflow={workflowCoversCanvas} retry={() => void projectActions.retrySave(sessionHandle)} copy={() => library.saveCopy(layer)}
@@ -122,24 +118,26 @@ export function App() {
   });
 
   const header = <WorkbenchHeader workflowLauncher={workflowLauncher} workflowOpen={workflowOpen}
+    site={<SiteEntry site={site} navigation={siteNavigation} opener={dialogState.opener} restoreFocus={dialogState.restoreFocus}
+      brush={editor.actions.chooseBrush} materials={{ blockCatalog:materials.blockCatalog, previews: materials.previews, ready: !materials.baseLoading }} />}
     libraryActive={atLibrary} hasProject={hasProject} busy={Boolean(busy)}
     projectActionsDisabled={projectActionsDisabled} exportBusy={Boolean(files.exportJob)}
     openBuilding={workflow.workspace.openBuilding}
-    openWorkflow={openWorkflow} requestProjects={requestProjects} requestAssets={requestAssets}
+    openWorkflow={workflow.workspace.openBoard} requestProjects={requestProjects} requestAssets={requestAssets}
     quickExport={() => files.exportFile()} exportOptions={() => presentDialog("export")} />;
 
-  return <WorkbenchFrame header={header} dialogs={<ProjectDialogs state={dialogState} library={library} libraryState={libraryState} dismissDialog={dismissDialog}
-    files={files} session={session} readResizeScope={agent.readBuild} editor={{ layer, editingDisabled, selection, canPlace: Boolean(selected), placeAsset, restoreVersion, namePart, freeView }} />}>
+  return <WorkbenchFrame header={header} dialogs={<ProjectDialogs state={dialogState} library={library} libraryState={libraryState} site={site}
+    session={session} readResizeScope={agent.readBuild} editor={{ layer, editingDisabled, selection, canPlace: Boolean(selected), placeAsset, restoreVersion, namePart, freeView }} />}>
     <ProjectFileInput input={files.input} onChange={files.readInput} />
-    {!project ? <WorkbenchLoading busy={busy} error={error} hasProjects={libraryState.projects.length > 0}
-      retry={() => void projectActions.initialize(activate)} requestProjects={requestProjects} /> : <>
+    {!project ? <WorkbenchLoading busy={busy} error={error} hasProjects={libraryState.hasEntries}
+      retry={() => { if (storageFailed) window.location.reload(); else void projectActions.initialize(activate); }} requestProjects={requestProjects} /> : <>
       <div className="workspace-toolbar">
         <button type="button" className="panel-toggle" aria-controls="build-details" aria-pressed={detailsVisible}
           aria-label="详情" title={detailsVisible ? "收起详情" : "展开详情"} onClick={() => (workflowOpen ? setGraphDetails : setShowDetails)(!detailsVisible)}><Icon name="panel-left" /><span>详情</span></button>
         <ProjectToolbar title={project.title} queue={queueState} busy={busy} dirty={dirty}
           editingDisabled={editingDisabled} toolsDisabled={toolsDisabled}
           rename={() => presentDialog("rename", project.title)} requestProjects={requestProjects}
-          create={() => presentDialog("new")} chooseImport={files.chooseImport}
+          create={() => presentDialog("new")} createSite={() => presentDialog("newSite")} chooseImport={files.chooseImport}
           cancelImport={files.importJob && (() => files.importJob?.abort())}
           cancelExport={files.exportJob && (() => files.exportJob?.abort())} />
       </div>
@@ -156,7 +154,7 @@ export function App() {
             <button type="button" className="panel-toggle agent-toggle" aria-controls="build-agent" aria-pressed={agentVisible}
               aria-label="Agent" title={agentVisible ? "收起 Agent" : "展开 Agent"} onClick={() => (workflowOpen ? setGraphAgent : setShowAgent)(!agentVisible)}><Icon name="panel-right" /><span>Agent</span></button>
           </div>
-          <AgentDrawer agent={agent} workflow={workflow.agent} visible={agentVisible} openWorkflow={openWorkflow}
+          <AgentDrawer agent={agent} workflow={workflow.agent} visible={agentVisible} openWorkflow={workflow.workspace.openBoard}
             save={{ pending: queueState?.unconfirmed, failed: Boolean(queueState?.problem), saving, busy }} />
       </BuildStage>
 

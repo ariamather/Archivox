@@ -8,8 +8,8 @@ import {
 } from "./exchange-common.ts";
 import type { SchematicDocument, SchematicSize } from "./index.ts";
 
-const STRUCTURE_VOID = "minecraft:structure_void";
-const MAX_REGIONS = 1_024;
+export const STRUCTURE_VOID = "minecraft:structure_void";
+export const MAX_LITEMATICA_REGIONS = 1_024;
 
 export interface LitematicaRegion {
   readonly name: string;
@@ -18,32 +18,38 @@ export interface LitematicaRegion {
   readonly size: Vector;
 }
 
-interface Geometry {
+export interface RegionBox {
   readonly min: Vector;
   readonly max: Vector;
+}
+
+export interface Geometry extends RegionBox {
   readonly size: SchematicSize;
   readonly volume: number;
 }
 
-function translate([x, y, z]: Vector, [dx, dy, dz]: Vector): Vector {
+export function translate([x, y, z]: Vector, [dx, dy, dz]: Vector): Vector {
   return [x + dx, y + dy, z + dz];
 }
 
-function normalize([x, y, z]: Vector, [dx, dy, dz]: Vector): Vector {
+export function normalize([x, y, z]: Vector, [dx, dy, dz]: Vector): Vector {
   return [x - dx, y - dy, z - dz];
 }
 
-function regionGeometry(region: LitematicaRegion): Geometry {
+export function regionGeometry(region: LitematicaRegion): Geometry {
+  checkSignedVector(region.position);
+  checkSignedVector(region.size);
+  if (region.size.some(n => n === 0)) throw new Error("Litematica 区域尺寸不能为零。");
   const { position: [x, y, z], size: [w, h, l] } = region;
   const end: Vector = [x + w - Math.sign(w), y + h - Math.sign(h), z + l - Math.sign(l)];
   checkSignedVector(end);
   const min: Vector = [Math.min(x, end[0]), Math.min(y, end[1]), Math.min(z, end[2])];
   const max: Vector = [Math.max(x, end[0]), Math.max(y, end[1]), Math.max(z, end[2])];
   const size = sizeOf([Math.abs(w), Math.abs(h), Math.abs(l)]);
-  return { min, max, size, volume: checkExchangeSize(size) };
+  return { min, max, size, volume: size.width * size.height * size.length };
 }
 
-function boundsOf(geometries: readonly Geometry[]) {
+export function boundsOf(geometries: readonly RegionBox[]) {
   const min: Vector = [
     Math.min(...geometries.map((region) => region.min[0])),
     Math.min(...geometries.map((region) => region.min[1])),
@@ -55,10 +61,20 @@ function boundsOf(geometries: readonly Geometry[]) {
     Math.max(...geometries.map((region) => region.max[2])),
   ];
   const size = sizeOf(translate(normalize(max, min), [1, 1, 1]));
-  return { min, max, size, volume: checkExchangeSize(size) };
+  return { min, max, size };
 }
 
-function cellBits(size: number) { return Math.max(2, Math.ceil(Math.log2(size))); }
+export function contains(box: RegionBox, [x, y, z]: Vector) {
+  return box.min[0] <= x && x <= box.max[0] &&
+    box.min[1] <= y && y <= box.max[1] && box.min[2] <= z && z <= box.max[2];
+}
+
+export function intersects(a: RegionBox, b: RegionBox) {
+  return a.min[0] <= b.max[0] && b.min[0] <= a.max[0] &&
+    a.min[1] <= b.max[1] && b.min[1] <= a.max[1] && a.min[2] <= b.max[2] && b.min[2] <= a.max[2];
+}
+
+export function cellBits(size: number) { return Math.max(2, Math.ceil(Math.log2(size))); }
 
 function* unpackStates(words: BigInt64Array, palette: string[], volume: number) {
   const bits = cellBits(palette.length);
@@ -101,13 +117,13 @@ export async function decodeLitematica(bytes: Uint8Array): Promise<SchematicDocu
     const region = { name, position: nbtVector(tag.Position, "Position"), size: nbtVector(tag.Size, "Size") };
     return { tag, region, geometry: regionGeometry(region) };
   });
-  if (!regions.length || regions.length > MAX_REGIONS) throw new Error("Litematica 文件必须有 1 至 1,024 个区域。");
+  if (!regions.length || regions.length > MAX_LITEMATICA_REGIONS) throw new Error("Litematica 文件必须有 1 至 1,024 个区域。");
   if (regions.reduce((total, { geometry }) => total + geometry.volume, 0) > MAX_EXCHANGE_CELLS) {
     throw new Error("Litematica 各区域累计体积超过 100 万格。");
   }
   const bounds = boundsOf(regions.map(({ geometry }) => geometry));
+  checkExchangeSize(bounds.size);
   const blocks = new Map<number, SceneBlock>();
-  const visited = new Uint8Array(bounds.volume);
   let overlaps = 0;
   let conflicts = 0;
   let entities = 0;
@@ -115,6 +131,7 @@ export async function decodeLitematica(bytes: Uint8Array): Promise<SchematicDocu
   // Litematica stores regions in an unordered compound. Stable name order
   // resolves malformed overlaps reproducibly. Void and air never erase solids.
   regions.sort(({ region: a }, { region: b }) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
+  const previousGeometries: Geometry[] = [];
   for (const { tag, geometry } of regions) {
     const palette = nbtList(tag.BlockStatePalette, "BlockStatePalette").map(paletteState);
     if (!palette.length || !(tag.BlockStates instanceof BigInt64Array)) throw new Error("Litematica 区域的调色板或 BlockStates 无效。");
@@ -132,14 +149,20 @@ export async function decodeLitematica(bytes: Uint8Array): Promise<SchematicDocu
       else ticks += count;
     }
     const translation = normalize(geometry.min, bounds.min);
+    const overlapping = previousGeometries.filter(previous => intersects(previous, geometry));
+    previousGeometries.push(geometry);
+    const keep = keepState(tag, palette);
     let localIndex = 0;
     for (const state of unpackStates(tag.BlockStates, palette, geometry.volume)) {
-      const position = translate(blockPosition(localIndex, geometry.size), translation);
+      const local = blockPosition(localIndex, geometry.size);
+      const position = translate(local, translation);
       const index = blockIndex(position, bounds.size);
       const tile = tileEntities.get(localIndex++);
-      if (visited[index]) overlaps++;
-      visited[index] = 1;
-      if (state === AIR) {
+      if (overlapping.length) {
+        const absolute = translate(local, geometry.min);
+        if (overlapping.some(previous => contains(previous, absolute))) overlaps++;
+      }
+      if (state === AIR || state === keep) {
         if (tile !== undefined) throw new Error("Litematica 方块实体位于空气格。");
         continue;
       }
@@ -163,32 +186,29 @@ export async function decodeLitematica(bytes: Uint8Array): Promise<SchematicDocu
   return { title, size: bounds.size, offset: bounds.min, dataVersion, blocks: values, warnings, regions: regions.map(({ region }) => region) };
 }
 
+export function keepState(tag: CompoundTag, palette: readonly string[]) {
+  // The native palette encodes the skip behavior. This tag lets our readers
+  // distinguish generated gaps from structure void cells in other schematics.
+  if (tag.ArchivoxKeep === undefined) return undefined;
+  const id = nbtInt(tag.ArchivoxKeep, "ArchivoxKeep");
+  if (palette[id] !== STRUCTURE_VOID) throw new Error("Invalid Litematica keep state");
+  return STRUCTURE_VOID;
+}
+
 function existingRegions(document: SchematicDocument, blocks: readonly SceneBlock[]) {
   const source = document.regions;
-  if (!source?.length || source.length > MAX_REGIONS) return undefined;
+  if (!source?.length || source.length > MAX_LITEMATICA_REGIONS) return undefined;
   const geometries = source.map(regionGeometry);
   const bounds = boundsOf(geometries);
   if (bounds.min.some((n, axis) => n !== document.offset[axis]) ||
       sizeVector(bounds.size).some((n, axis) => n !== sizeVector(document.size)[axis])) return undefined;
-  const ownership = new Uint16Array(bounds.volume);
-  for (const [regionIndex, geometry] of geometries.entries()) {
-    const start = normalize(geometry.min, bounds.min);
-    for (let y = start[1]; y < start[1] + geometry.size.height; y++) {
-      for (let z = start[2]; z < start[2] + geometry.size.length; z++) {
-        const first = blockIndex([start[0], y, z], bounds.size);
-        const end = first + geometry.size.width;
-        for (let i = first; i < end; i++) {
-          if (ownership[i]) return undefined;
-          ownership[i] = regionIndex + 1;
-        }
-      }
-    }
-  }
+  if (geometries.some((geometry, i) => geometries.slice(0, i).some(previous => intersects(previous, geometry)))) return undefined;
   const groups: SceneBlock[][] = source.map(() => []);
   for (const block of blocks) {
-    const owner = ownership[blockIndex([block.x, block.y, block.z], bounds.size)];
-    if (!owner) return undefined;
-    groups[owner - 1]!.push(block);
+    const position = translate([block.x, block.y, block.z], bounds.min);
+    const owner = geometries.findIndex(geometry => contains(geometry, position));
+    if (owner < 0) return undefined;
+    groups[owner]!.push(block);
   }
   return source.map((region, index) => ({ region, geometry: geometries[index]!, blocks: groups[index]! }));
 }

@@ -56,6 +56,7 @@ export function providerResultImageBytes(result: ResultPolicy): number;
 export function providerTools(profile: Profile, context?: ModelContext): Map<string, OfferedTool>;
 export function validModelArguments(offered: OfferedTool, args: unknown): boolean;
 export function safeArgumentShape(args: unknown): boolean;
+export function isRenderInvocation(name: unknown, input: unknown): boolean;
 export function bindProviderProposal(args: Args, supplied: Args): WireCall | undefined;
 export function wireCall(leaf: ToolLeaf, args: Args): WireCall;
 export function describeDomain(input: Args, options?: InvocationOptions): Record<string, unknown>;

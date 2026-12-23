@@ -4,11 +4,13 @@ import {
 } from "../../../packages/core/src/index.ts";
 import type { TemplateAppearance } from "../../../packages/mod-resources/src/block-templates.ts";
 import type { BlockPreviewResource } from "../../../packages/mod-resources/src/models.ts";
-import { castsVoxelShadow, isVoxelAir, resolveVoxelShape, resolveVoxelTemplateShape, type VoxelShape } from "./buildVoxelFaces.ts";
+import { castsVoxelShadow, isVoxelAir, resolveVoxelShape, resolveVoxelTemplateShape, type VoxelShape } from "./voxelFaces.ts";
 import type { Size } from "./scene.ts";
 
 export interface GroundShadowRequest {
   readonly handle: SceneQueryHandle;
+  readonly contentId?: string;
+  readonly templateVersion?: number;
   readonly filter: FilterSpec;
   readonly filterKey: string;
   readonly filterVersion: number;
@@ -58,6 +60,8 @@ export class GroundShadowCache {
   private frame?: GroundShadowFrame;
   private canvas?: HTMLCanvasElement;
   private identity?: Identity;
+  private readonly pageIds = new WeakMap<ReadonlyScenePage, number>();
+  private nextPageId = 0;
   private pending?: GroundShadowRequest;
   private dragging = false;
   private stable = false;
@@ -104,13 +108,34 @@ export class GroundShadowCache {
     return finalRequest ? this.update(finalRequest) : this.frame;
   }
 
+  private contentId(handle: SceneQueryHandle) {
+    const pages = [];
+    for (const key of handle.pageKeys()) {
+      const { px, py, pz } = scenePageCoordsFromKey(key);
+      const page = handle.pageAt(px, py, pz)!;
+      if (!this.pageIds.has(page)) this.pageIds.set(page, ++this.nextPageId);
+      pages.push(this.pageIds.get(page));
+    }
+    return pages;
+  }
+
   update(request: GroundShadowRequest): GroundShadowFrame {
+    const work = this.frames(request);
+    let step = work.next();
+    while (!step.done) step = work.next();
+    return step.value;
+  }
+
+  *frames(request: GroundShadowRequest, dragging = this.dragging): Generator<void, GroundShadowFrame> {
+    this.dragging = dragging;
     const { handle, size, filter, filterKey, filterVersion, clipKey, materialVersion, groundY = 0 } = request;
     const { projectId, blockRevision } = handle.token;
     const { showShadow, showGround } = filter.display;
     const dimensions = groundShadowDimensions(size);
     const { canvasWidth = dimensions.width, canvasHeight = dimensions.height } = request;
-    const key = JSON.stringify([projectId, blockRevision, filterKey, filterVersion, clipKey, materialVersion,
+    const enabled = showShadow && showGround && handle.blockCount !== 0;
+    const contentId = request.contentId ?? (enabled ? this.contentId(handle) : null);
+    const key = JSON.stringify([projectId, contentId, blockRevision, filterKey, filterVersion, clipKey, materialVersion, request.templateVersion,
       size.width, size.height, size.length, canvasWidth, canvasHeight, groundY, showShadow, showGround]);
     if (this.frame && this.identity?.key === key) {
       this.pending = undefined;
@@ -118,20 +143,32 @@ export class GroundShadowCache {
       this.hits++;
       return this.frame;
     }
-    if (this.dragging && this.frame && this.identity?.projectId === projectId) {
+    if (this.dragging && handle.blockCount !== 0 && this.frame && this.identity?.projectId === projectId) {
       this.pending = request;
       this.deferredDuringDrag++;
       return this.frame;
     }
 
     this.stable = false;
-    const start = performance.now();
-    const canvas = showShadow && showGround
-      ? projectShadow(request, canvasWidth, canvasHeight, dimensions.scale, groundY, this.createCanvas)
-      : undefined;
+    let start = performance.now();
+    let elapsed = 0;
+    let canvas: HTMLCanvasElement | undefined;
+    if (enabled) {
+      // Finish a single page in the first draw even when creating the canvases
+      // consumed the slice. Larger plots still yield between bands.
+      const sliced = Math.max(size.width, size.height, size.length) > SCENE_PAGE_SIZE;
+      for (const part of projectShadow(request, canvasWidth, canvasHeight, dimensions.scale, groundY, this.createCanvas)) {
+        if (part) canvas = part;
+        else if (sliced && performance.now() - start >= 2) {
+          elapsed += performance.now() - start;
+          yield;
+          start = performance.now();
+        }
+      }
+    }
     let pixels: Uint8ClampedArray | undefined;
     const shadowVersion = this.shadowVersion + 1;
-    const elapsed = performance.now() - start;
+    elapsed += performance.now() - start;
     this.frame = { width: canvasWidth, height: canvasHeight, shadowVersion,
       get pixels() {
         return pixels ??= canvas?.getContext("2d")?.getImageData(0, 0, canvasWidth, canvasHeight).data
@@ -161,15 +198,15 @@ export class GroundShadowCache {
   }
 }
 
-function projectShadow(request: GroundShadowRequest, width: number, height: number, scale: number, groundY: number,
-  createCanvas: () => HTMLCanvasElement): HTMLCanvasElement | undefined {
+function* projectShadow(request: GroundShadowRequest, width: number, height: number, scale: number, groundY: number,
+  createCanvas: () => HTMLCanvasElement): Generator<HTMLCanvasElement | undefined> {
   const output = createCanvas();
   const mask = createCanvas();
   output.width = mask.width = width;
   output.height = mask.height = height;
   const ctx = output.getContext("2d");
   const ink = mask.getContext("2d");
-  if (!ctx || !ink) return undefined;
+  if (!ctx || !ink) return;
 
   const { size, filter } = request;
   const clip = filter.clipBounds;
@@ -179,7 +216,8 @@ function projectShadow(request: GroundShadowRequest, width: number, height: numb
     minZ: Math.max(0, clip?.minZ ?? 0), maxZ: Math.min(size.length - 1, clip?.maxZ ?? Infinity),
   };
   if (bounds.minX > bounds.maxX || bounds.minY > bounds.maxY || bounds.minZ > bounds.maxZ) {
-    return output;
+    yield output;
+    return;
   }
 
   const shapes = new Map<string, VoxelShape>();
@@ -197,7 +235,7 @@ function projectShadow(request: GroundShadowRequest, width: number, height: numb
     let info = stateInfo.get(state);
     if (!info) {
       const air = isVoxelAir(state);
-      info = { state, casts: !air && !shapeFor(state).transparent,
+      info = { state, casts: !air && castsVoxelShadow(shapeFor(state)),
         template: !air && !!resolveTemplate && (mayHaveTemplate?.(state) ?? true) };
       stateInfo.set(state, info);
     }
@@ -209,6 +247,7 @@ function projectShadow(request: GroundShadowRequest, width: number, height: numb
   // X-page columns contain Y bands, each with only the occupied Z pages.
   const columns = new Map<number, Map<number, ShadowPage[]>>();
   for (const key of request.handle.pageKeys()) {
+    yield;
     const { px, py, pz } = scenePageCoordsFromKey(key);
     const x = px * pageSize, y = py * pageSize, z = pz * pageSize;
     if (x > bounds.maxX || x + pageSize <= bounds.minX || y > bounds.maxY || y + pageSize <= bounds.minY ||
@@ -247,10 +286,11 @@ function projectShadow(request: GroundShadowRequest, width: number, height: numb
   const zScale = height / size.length;
   const rectWidth = xScale + 0.15;
   ink.fillStyle = "#263139";
-  const draw = (contact: boolean) => {
+  const draw = function* (contact: boolean) {
     const maxY = contact ? Math.min(bounds.maxY, Math.floor(groundY + 1)) : bounds.maxY;
     // Preserve the outer edge and overlap. Merging removes antialiased interior seams.
     for (const { x, y, z } of solidPages) {
+      yield;
       const startX = Math.max(x, bounds.minX), startZ = Math.max(z, bounds.minZ);
       const cellsX = Math.min(x + pageSize - 1, bounds.maxX) - startX + 1;
       const cellsZ = Math.min(z + pageSize - 1, bounds.maxZ) - startZ + 1;
@@ -264,6 +304,7 @@ function projectShadow(request: GroundShadowRequest, width: number, height: numb
       for (let x = Math.max(column.x, bounds.minX); x <= Math.min(column.x + pageSize - 1, bounds.maxX); x++) {
         const lx = x - column.x;
         for (const band of column.bands) {
+          yield;
           for (let y = Math.max(band.y, bounds.minY); y <= Math.min(band.y + pageSize - 1, maxY); y++) {
             const offset = contact ? 0 : y - groundY;
             const left = (x + 0.27 * offset) * xScale;
@@ -301,14 +342,14 @@ function projectShadow(request: GroundShadowRequest, width: number, height: numb
       }
     }
   };
-  draw(false);
+  yield* draw(false);
   ctx.globalAlpha = 0.21;
   ctx.filter = `blur(${Math.max(0.65, scale * 0.7)}px)`;
   ctx.drawImage(mask, 0, 0);
   ink.clearRect(0, 0, width, height);
-  draw(true);
+  yield* draw(true);
   ctx.globalAlpha = 0.17;
   ctx.filter = `blur(${Math.max(0.5, scale * 0.22)}px)`;
   ctx.drawImage(mask, 0, 0);
-  return output;
+  yield output;
 }

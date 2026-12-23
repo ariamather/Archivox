@@ -65,7 +65,7 @@ function confirmation(res, txn, { client, window }, { formSource, external }) {
     : "";
   page(res, 200, `
     <p><strong>${escapeHtml(client.client_name)}</strong> 请求访问工程 <strong>${escapeHtml(window.projectTitle)}</strong>。</p>
-    <p class="hint">客户端可以查看本机工程列表、在工程间切换，并读取当前工程的方块、视图、部件及已提交的请求、图片和标记。它能创建、重命名和编辑工程，永久删除前由你确认。已锁定的施工范围约束方块改动。你手动切换工程或断开连接会结束此次授权。</p>
+    <p class="hint">客户端可以查看本机工程列表、在工程间切换，并读取当前工程的方块、视图、部件及已提交的请求、图片和标记。它能创建、重命名和编辑工程，永久删除前由你确认。它也能查看本机总装列表、打开和创建总装。客户端可提交总装布局，默认直接保存到本机。可在总装工作区勾选「开启布局人工审批」，逐次批准或驳回。已锁定的施工范围约束方块改动。你手动切换工程或断开连接会结束此次授权。</p>
     <p class="hint">客户端也可推进此工程的建筑工作流并查看候选截图。人工断点仍由你批准。</p>
     ${externalNotice}
     <form method="post" action="/authorize">
@@ -82,11 +82,24 @@ function digestCall(name, input) {
 
 function retainedReceipt(call, result, receipt) {
   const saved = { ...receipt, replayed: false };
+  if (siteUnitTransition(call.leaf)) return { receipt: saved };
   if (call.name !== "scene_render" || call.leaf.effect !== "external" || call.args.download !== true) {
     return { ...result, receipt: saved };
   }
   const { image, images, data, base64, content, ...metadata } = result;
   return { ...metadata, replayed: true, receipt: saved };
+}
+
+function siteUnitTransition(leaf) {
+  return leaf.id === "site.focus_unit" || leaf.id === "site.unfocus_unit";
+}
+
+function retainedLayout(window, receipt) {
+  const { opId, action, scope, status, projectId, resultRef, siteRev, before, after, changed } = receipt;
+  if (action !== "site.propose" || scope !== "durable" || status !== "committed" || projectId !== window.projectId ||
+      typeof resultRef !== "string" || !resultRef.length || !Number.isSafeInteger(siteRev) || siteRev <= 0 ||
+      !Number.isSafeInteger(before) || before < 1 || before !== after || changed !== 0) return;
+  return { receipt: { opId, action, scope, status, projectId, resultRef, siteRev, before, after, changed, replayed: false } };
 }
 
 function windowState(window, now) {
@@ -165,10 +178,15 @@ export function createOAuth(base, { json }) {
     const opId = call.opId;
     if (call.leaf.effect === "read" || !object(result?.receipt) ||
         typeof opId !== "string" || result.receipt.opId !== opId) return;
+    const layout = call.leaf.id === "site.propose";
+    const receipt = result.receipt;
+    const saved = layout ? retainedLayout(window, receipt) : retainedReceipt(call, result, receipt);
+    if (!saved || !layout && receipt.action === "site.propose") return;
     const cache = receipts.get(window);
     if (cache.has(opId)) return;
     if (cache.size >= relayLimits.receipts) cache.delete(cache.keys().next().value);
-    cache.set(opId, { digest: digestCall(call.name, call.args), result: retainedReceipt(call, result, result.receipt) });
+    cache.set(opId, { digest: digestCall(call.name, call.args),
+      result: saved, unit: siteUnitTransition(call.leaf), layout });
   }
 
   function replay(window, { name, leaf, args, input }) {
@@ -176,9 +194,12 @@ export function createOAuth(base, { json }) {
     if (!receipt) return;
     if (name === "edit_receipt") return { result: receipt.result.receipt };
     if (leaf.effect === "read") return;
+    // Site replies also describe the active selection, which requires a live Studio window.
+    if (!receipt.unit && !receipt.layout && (leaf.id === "site.create" || leaf.id === "site.open")) return;
     if (receipt.digest !== digestCall(name, input)) {
       return { error: { code: "op_id_conflict", message: "This opId was used for different arguments." } };
     }
+    if (receipt.unit || receipt.layout || siteUnitTransition(leaf)) return;
     return { result: { ...receipt.result, receipt: { ...receipt.result.receipt, replayed: true } } };
   }
 
@@ -308,7 +329,10 @@ export function createOAuth(base, { json }) {
       return window.grantExpiresAt === undefined || window.grantExpiresAt <= now ||
         window.closedAt + relayLimits.receiptMs <= now;
     },
-    clearReceipts(window) { receipts.get(window).clear(); },
+    clearReceipts(window) {
+      const cache = receipts.get(window);
+      for (const [opId, entry] of cache) if (!entry.unit) cache.delete(opId);
+    },
     beginRequest(req) {
       const access = grant(req);
       if (access) return { grant: access, window: access.window, generation: access.window.projectGeneration };

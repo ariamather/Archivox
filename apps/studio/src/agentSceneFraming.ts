@@ -9,7 +9,7 @@ import { orthographicFraming } from "@voxel/workflow-kernel/workflowViews";
 import { checkCapture } from "./agentCapture";
 import { buildWireBox } from "./buildContext";
 import { buildBoxCenter, buildBoxCorners, viewAxes, type ViewFace } from "./buildRenderer";
-import { isVoxelAir } from "./buildVoxelFaces";
+import { isVoxelAir } from "./voxelFaces";
 
 type Axis = keyof BuildPosition;
 type AxisSection = { axis: Axis; value: number };

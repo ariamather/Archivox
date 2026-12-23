@@ -21,7 +21,7 @@ function macroDraft(input: Record<string, unknown>, run: WorkflowRun, node: Work
   const { macro = retainPlan ? previous?.macro : undefined } = input;
   const draft = plot
     ? { macro: createWorkflowPlot(context.size, macro), requiredBounds: context.size }
-    : planReplicationLayout(macro === undefined ? starterMacro(context.size) : macro, context.size);
+    : planReplicationLayout(macro === undefined ? starterMacro(context.size, context.unitScope?.inputs?.layout) : macro, context.size);
   return declared === undefined ? draft : { ...draft, delivery: validateWorkflowDelivery(declared, draft.requiredBounds) };
 }
 

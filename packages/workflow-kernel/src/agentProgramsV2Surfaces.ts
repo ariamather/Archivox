@@ -1,7 +1,7 @@
 import { finiteInRange, integerInRange } from "./workflowNumbers.ts";
 import { isWorkflowObject } from "../../core/src/workflowGeometry.ts";
 import type { Position } from "../../core/src/parts.ts";
-import { AIR, blockState, stateParts } from "../../schematic/src/exchange-common.ts";
+import { AIR, blockState, stateParts } from "@voxel-studio/schematic/nbt";
 import type { workflowMaterials } from "./agentProgramsV2Model.ts";
 import { programCache } from "./agentProgramsModel.ts";
 import { appendIndexed } from "../../core/src/workflowGeometry.ts";

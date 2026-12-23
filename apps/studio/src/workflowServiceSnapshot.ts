@@ -14,8 +14,8 @@ import { summarizeWorkflow, workflowDisplayNodeState, workflowProtocolResponse, 
 import { workflowAvailableCommands, type WorkflowStep } from "./workflowCommandDispatcher.ts";
 import { workflowCompactDelta, workflowCompactDto, workflowCompactReview, type WorkflowDeltaOrigin } from "./workflowCompactDto.ts";
 import { workflowDeltaOrigin } from "./workflowDeltaOrigin.ts";
-import { WorkflowInputError, type WorkflowCaller, type WorkflowHost, type WorkflowStepError } from "./workflowEndpoint.ts";
-import { workflowStepRecovery } from "./workflowStepRecovery.ts";
+import { WorkflowInputError, type WorkflowCaller, type WorkflowHost, type WorkflowStepError, type WorkflowStorageFailure } from "./workflowEndpoint.ts";
+import { workflowStepRecovery, workflowStorageStopReason } from "./workflowStepRecovery.ts";
 import { workflowMarker, type ExecutionRow, type WorkflowProject } from "./workflowExecutionStorage.ts";
 import { workflowLayoutRepairOptions, workflowPlanningRestartAllowed } from "./workflowLayoutRepairPolicy.ts";
 import { workflowContractInspection, workflowNodeContract } from "./workflowNodeContract.ts";
@@ -27,12 +27,14 @@ import { workflowFailedReplicationRetry, workflowIsReference, workflowRunConfig 
 import { requireReplicationRetryBindings } from "./workflowServiceActions.ts";
 import { workflowCanReconcileLayout } from "./workflowServiceRouting.ts";
 import { workflowDigest } from "./workflowRunState.ts";
+import { projectWorkflowReviewHistory, type WorkflowHistoryRead } from "./workflowHistoryRead.ts";
 
 type Snapshot = {
   host: WorkflowHost;
   context: BuildContext;
   project: WorkflowProject;
   history: WorkflowSummaryHistory;
+  readHistory: WorkflowHistoryRead;
   row: ExecutionRow;
   caller: WorkflowCaller;
   geometry: WorkflowShellGeometry;
@@ -63,9 +65,10 @@ function ordinaryReviewTemplate(run: ExecutionRow["run"], template: FirstClassWo
 
 async function currentWorkflowFacts(snapshot: Snapshot,
   projectionNodeId?: string) {
-  const { host, context, project, history, row, caller, readAuthority, approval } = snapshot;
+  const { host, context, project, row, caller, readAuthority, approval, readHistory } = snapshot;
   const { run, execution } = row;
   const { catalogHash, resourceFingerprint } = await workflowSummaryResources(host, row, context, approval);
+  const history = await projectWorkflowReviewHistory(row, snapshot.history, project.generation, readHistory);
   host.pin?.verify();
   const facts = workflowSummaryFacts(row, project.generation, history, catalogHash, resourceFingerprint, undefined, context);
   const { analysis, currentInstance: node, currentReport, stale, repairAuthority, projectionContext } = facts;
@@ -103,7 +106,7 @@ async function currentWorkflowFacts(snapshot: Snapshot,
   }
   const offersCommand = (id: string | undefined, action: "approve" | "rerun") => !!commandFor(id, action);
   const contractFor = async (id: string, projection = evidence) => {
-    const asset = workflowIsReference(run, id, analysis) && project.referenceAssetsId ? (await readAuthority()).assets[0] : undefined;
+    const asset = workflowIsReference(run, id, analysis) ? (await readAuthority()).assets[0] : undefined;
     const repair = workflowRunConfig(run, id, "review", analysis) ? layoutRepair(id) : undefined;
     const reconcile = stale && id === node && workflowCanReconcileLayout(run, id, analysis);
     const buildScope = await contractBuildScope(snapshot, id, stale);
@@ -126,14 +129,14 @@ async function currentWorkflowFacts(snapshot: Snapshot,
   const graphFingerprint = await workflowDigest(analysis.graph);
   const candidateId = candidateIdAt(project, history, row);
   const next = { currentInstance: node, graphFingerprint, candidateId, availableCommands, nodeContract };
-  return { ...facts, protocol, next, contractFor, replicationProgress, stopReason, status, guards };
+  return { ...facts, history, protocol, next, contractFor, replicationProgress, stopReason, status, guards };
 }
 
 export async function readWorkflowSnapshot(snapshot: Snapshot, projectionNodeId?: string,
   extra?: WorkflowWriteProjection) {
   const facts = await currentWorkflowFacts(snapshot, projectionNodeId);
-  const { row, context, project, history, caller } = snapshot;
-  const { currentInstance: node, analysis, protocol, next, replicationProgress, stopReason, status, guards } = facts;
+  const { row, context, project, caller } = snapshot;
+  const { currentInstance: node, analysis, history, protocol, next, replicationProgress, stopReason, status, guards } = facts;
   const { nodeContract } = next;
   const result = summarizeWorkflow(row, project.generation, history, context.contextRevision, undefined, undefined,
     projectionNodeId, analysis, context, facts, protocol);
@@ -155,7 +158,8 @@ export async function readWorkflowSnapshot(snapshot: Snapshot, projectionNodeId?
 }
 
 function stepDiagnostics(facts: Awaited<ReturnType<typeof currentWorkflowFacts>>, runVersion: number, projection?: WorkflowWriteProjection) {
-  const { inputError, error, step } = projection ?? {};
+  const { inputError, error, step, storageFailure } = projection ?? {};
+  if (storageFailure) return { stopReason: workflowStorageStopReason(storageFailure, runVersion) };
   const problem = error ?? inputError;
   if (!problem || !step) return;
   const { next: { nodeContract, availableCommands, currentInstance }, stopReason } = facts;
@@ -181,8 +185,8 @@ type Delta = ReturnType<typeof workflowCompactDelta>;
 
 async function compactReview(snapshot: Snapshot, facts: Awaited<ReturnType<typeof currentWorkflowFacts>>, delta?: Delta) {
   if (facts.stale) return;
-  const { row, history, readAuthority } = snapshot;
-  const { run } = row, { currentInstance: node, currentReport } = facts;
+  const { row, readAuthority } = snapshot;
+  const { run } = row, { currentInstance: node, currentReport, history } = facts;
   const review = currentReport?.current ? currentReport :
     delta?.changedArtifactNodeIds?.map(id => workflowReportFacts(row, id, history, facts)).find(report => report?.current);
   const pending = facts.currentState?.status === "awaiting_review";
@@ -215,7 +219,7 @@ function compactShellDifference(facts: Awaited<ReturnType<typeof currentWorkflow
 }
 
 export type WorkflowWriteProjection = { step?: WorkflowStep; origin?: WorkflowDeltaOrigin; inputError?: WorkflowStepError; error?: WorkflowStepError;
-  receipt?: EditReceipt };
+  receipt?: EditReceipt; storageFailure?: WorkflowStorageFailure };
 
 export async function workflowWriteSnapshot(snapshot: Snapshot, compact: boolean, projection: WorkflowWriteProjection = {}) {
   const result = compact ? await readCompactWorkflowSnapshot(snapshot, projection) : await readWorkflowSnapshot(snapshot, undefined, projection);
@@ -236,7 +240,7 @@ export async function readCompactWorkflowSnapshot(snapshot: Snapshot, commit: Wo
   const { row, context, project } = snapshot;
   const { run } = row;
   const { analysis, stale, currentInstance: node, currentState, status, next } = facts;
-  const { step, origin, inputError } = commit;
+  const { step, origin, inputError, storageFailure } = commit;
   const delta = await snapshotDelta();
   async function snapshotDelta() {
     if (!step || !origin) return;
@@ -246,7 +250,7 @@ export async function readCompactWorkflowSnapshot(snapshot: Snapshot, commit: Wo
     });
   }
   const review = await compactReview(snapshot, facts, delta);
-  const failure = compactFailure(status, currentState?.error, inputError);
+  const failure = compactFailure(status, currentState?.error, inputError ?? storageFailure);
   const stopReason = facts.stopReason ?? failure;
   return workflowCompactDto(project.id, project.generation, context.contextRevision, status, {
     ...next, runId: run.runId, runVersion: run.runVersion,

@@ -1,5 +1,5 @@
 import { useLayoutEffect, useState, type FormEvent } from "react";
-import { maxPlotAxis, maxPlotCells } from "../../../../packages/agent-tools/src/build-limits.ts";
+import { maxPlotAxis } from "../../../../packages/agent-tools/src/build-limits.ts";
 import { editError, EditOperationError } from "../../../../packages/agent-tools/src/edit-transaction.ts";
 import { strictReplicationWriteError } from "../projectPersistenceProtocol.ts";
 import { ProjectResizeError, type ProjectResizeScope } from "../projectResize.ts";
@@ -18,15 +18,15 @@ const volume = ({ width, height, length }: Size) => width * height * length;
 const cellCount = (count: number) => count.toLocaleString("zh-CN");
 const staleMessage = "工程已更新，请关闭后重新打开尺寸调整。";
 
-function parseDraft(draft: SizingDraft) {
+function parseDraft(draft: SizingDraft, previous: Size) {
   const values = projectDimensions.map(dimension => /^\d+$/.test(draft[dimension]) ? Number(draft[dimension]) : NaN);
   const [width, height, length] = values;
   const dimensions = { width, height, length };
-  const invalid = projectDimensions.filter((_, i) => !Number.isInteger(values[i]) || values[i] < 1 || values[i] > maxPlotAxis);
+  const invalid = projectDimensions.filter((key, i) => !Number.isInteger(values[i]) || values[i] < 1 || values[i] > Math.max(maxPlotAxis, previous[key]));
   try {
-    return { size: readProjectSize(dimensions), volume: volume(dimensions), invalid };
+    return { size: readProjectSize(dimensions, previous), volume: volume(dimensions), invalid };
   } catch {
-    const error = invalid.length ? `每边请输入 1–${maxPlotAxis} 的整数。` : `总体积不能超过 ${cellCount(maxPlotCells)} 格。`;
+    const error = `每边请输入 1–${maxPlotAxis} 的整数。超长的原轴可保留。`;
     return { error, invalid, volume: invalid.length ? undefined : volume(dimensions) };
   }
 }
@@ -85,10 +85,11 @@ export function ProjectResizeForm({ opening, session, readScope, disabled, close
   useLayoutEffect(() => {
     if (!submitting && !matchesOpening) setInvalidated(true);
   }, [submitting, matchesOpening]);
-  const parsed = parseDraft(draft);
+  const [enableGrowth, setEnableGrowth] = useState(false);
+  const parsed = parseDraft(draft, opening.size);
   const target = parsed.size;
   const blocked = disabled || stale || submitting;
-  const unchanged = !!target && sameProjectSize(target, opening.size);
+  const unchanged = !enableGrowth && !!target && sameProjectSize(target, opening.size);
 
   async function submit(event: FormEvent) {
     event.preventDefault();
@@ -104,13 +105,13 @@ export function ProjectResizeForm({ opening, session, readScope, disabled, close
       verifyCurrent();
       const operation = handle.beginOperation("正在调整工程尺寸", { saving: true });
       try {
-        const result = await operation.resize({ target, verifyCurrent, readScope: () => readScope(handle.id, true), origin: { kind: "user" } });
+        const result = await operation.resize({ target, verifyCurrent, readScope: () => readScope(handle.id, true), origin: { kind: "user", enableGrowth } });
         if (result.status === "superseded") {
           setInvalidated(true);
           setError("尺寸已保存。工程随后又更新了，请关闭后重新打开尺寸调整。");
           return;
         }
-        setNotice(`工程尺寸已调整为 ${sizeText(result.size)}。`);
+        setNotice(enableGrowth ? `已启用自动扩展，当前尺寸为 ${sizeText(result.size)}。` : `工程尺寸已调整为 ${sizeText(result.size)}。`);
       } finally {
         operation.release();
       }
@@ -140,7 +141,9 @@ export function ProjectResizeForm({ opening, session, readScope, disabled, close
       <div><dt>目标体积</dt><dd>{parsed.volume === undefined ? "—" : `${cellCount(parsed.volume)} 格`}</dd></div>
       {opening.sourceSize && <div><dt>原始蓝图最小尺寸</dt><dd>{sizeText(opening.sourceSize)}</dd></div>}
     </dl>
-    <p id="resize-limits" className="subtle">每边 1–{maxPlotAxis}，最多 {cellCount(maxPlotCells)} 格。</p>
+    <p id="resize-limits" className="subtle">每边 1–{maxPlotAxis}，超长的原轴可保留。稀疏工程按实际方块计量。</p>
+    {!project?.expandable && <label><input type="checkbox" checked={enableGrowth} disabled={blocked}
+      onChange={event => setEnableGrowth(event.target.checked)} />允许放置方块时沿正方向自动扩展</label>}
     {(stale || error || parsed.error) && <p role="alert" className="inline-error">{error || (stale ? staleMessage : parsed.error)}</p>}
     <div className="modal-actions modal-footer">
       <button type="button" disabled={submitting || Boolean(session.busy)} onClick={close}>取消</button>

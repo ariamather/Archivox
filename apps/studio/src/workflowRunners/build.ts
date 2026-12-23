@@ -1,16 +1,17 @@
+import { siteInputHash } from "../../../../packages/masterplan/src/siteStyle.ts";
 import { workflowArtifactWith } from "../../../../packages/core/src/workflowRunArtifacts.ts";
 import { booleanField, list, optionalFields } from "../../../../packages/core/src/workflowGeometry.ts";
 import type { NodeConfigMap } from "../../../../packages/core/src/workflowModules/types.ts";
 import type { SceneBlock } from "../../../../packages/core/src/index.ts";
+import { preflightToolRows, readForTool, sceneToolBudget, SceneToolMeter, workflowToolQuery } from "../sceneToolRead.ts";
 import { type PartOwnershipRecord, type WorkflowBuildNode,
   type WorkflowCandidate, type WorkflowRun, type WorkflowSceneState } from "../../../../packages/core/src/workflow.ts";
 import { programLimits } from "@voxel/workflow-kernel/agentProgramsModel";
 import { WorkflowCompileError } from "@voxel/workflow-kernel/agentProgramsV2Model";
-import { runWorkflowCandidateWorker } from "../agentProgramsV2.ts";
 import type { BuildContext } from "../buildContext.ts";
 import { candidateCapacity, type HistoryUsage } from "../project/capacity.ts";
 import { fields, integer, record, string, verifyConstructionScope } from "../workflowArtifacts.ts";
-import { compileWorkflowBatch, finalizeShellConflict, foldDraft, materializeWorkflowBlocks, type WorkflowJob } from "../workflowCandidateBatch.ts";
+import { compileWorkflowBatch, finalizeShellConflict, foldDraft, materializeWorkflowBlocks, type WorkflowJob } from "@voxel/workflow-kernel/workflowCandidateBatch";
 import { workflowConstructionBaseline } from "../workflowConstructionBaseline.ts";
 import { importedInteriorJobs, interiorShellReview, workflowBuildScopeAt, type WorkflowShellGeometry } from "../workflowExecutionInterior.ts";
 import { workflowDigest } from "../workflowRunState.ts";
@@ -18,12 +19,13 @@ import { buildUsesPlot, workflowInputSource, workflowRunConfig } from "../workfl
 import { starterJobs, starterJobSource } from "../workflowStarterProgram.ts";
 import { assertStrictInteriorScene, inGuideSelection } from "./interior.ts";
 import { activePalette } from "./palette.ts";
-import type { WorkflowRunner, WorkflowRunnerContext } from "./types.ts";
+import type { WorkflowExecutionSnapshot, WorkflowRunner, WorkflowRunnerContext } from "./types.ts";
 
 type BuildPreviewCandidate = WorkflowCandidate & { capacity: ReturnType<typeof candidateCapacity> };
 type BuildConfig = NodeConfigMap["build"];
 type BuildUsage = Pick<HistoryUsage, "rows" | "steps">;
 type BuildRunnerContext = WorkflowRunnerContext<WorkflowBuildNode> & { history: { readonly retainedUsage?: BuildUsage } };
+type ConstructionCompiler = NonNullable<WorkflowExecutionSnapshot["compileConstruction"]>;
 
 export function getCandidate(run: WorkflowRun, producer: WorkflowBuildNode) {
   return workflowArtifactWith(run, producer, "candidate")?.candidate;
@@ -113,9 +115,10 @@ function requireJobGuide(job: WorkflowJob, guides: ReadonlyMap<string, import(".
   return guide;
 }
 
-export async function executeConstruction(nodeId: WorkflowBuildNode, input: Record<string, unknown>, run: WorkflowRun,
-  context: BuildContext, scene: WorkflowSceneState, blocks: readonly SceneBlock[], signal?: AbortSignal,
-  compile = runWorkflowCandidateWorker): Promise<BuildPreviewCandidate> {
+export async function executeConstructionWithCompiler(nodeId: WorkflowBuildNode, input: Record<string, unknown>, run: WorkflowRun,
+  context: BuildContext, scene: WorkflowSceneState, blocks: readonly SceneBlock[], signal: AbortSignal | undefined,
+  compile: ConstructionCompiler): Promise<BuildPreviewCandidate> {
+  preflightToolRows(blocks, sceneToolBudget("workflow construction", { signal }));
   const config = workflowRunConfig(run, nodeId, "build")!;
   const geometry: WorkflowShellGeometry = { blockCount: blocks.length, forEachBlock: visit => blocks.forEach(visit) };
   const scope = await workflowBuildScopeAt(run, nodeId, scene, context, geometry);
@@ -125,7 +128,8 @@ export async function executeConstruction(nodeId: WorkflowBuildNode, input: Reco
 
 async function compileConstruction(nodeId: WorkflowBuildNode, input: ReturnType<typeof prepareConstruction>, config: BuildConfig,
   run: WorkflowRun, context: BuildContext, scope: Awaited<ReturnType<typeof workflowBuildScopeAt>>,
-  blocks: readonly SceneBlock[], signal?: AbortSignal, compile = runWorkflowCandidateWorker, retained: BuildUsage = { steps: context.timeline?.position }): Promise<BuildPreviewCandidate> {
+  blocks: readonly SceneBlock[], signal: AbortSignal | undefined, compile: ConstructionCompiler,
+  retained: BuildUsage = { steps: context.timeline?.position }): Promise<BuildPreviewCandidate> {
   const { scene, guides } = scope;
   const { phase, materials, partPrefix } = config;
   const interior = phase === "interior", catalog = materials === "catalog";
@@ -146,9 +150,12 @@ async function compileConstruction(nodeId: WorkflowBuildNode, input: ReturnType<
     if (guideIndex.has(part.guideId)) exterior.add(part.partId);
   }
   const protectedParts = new Set(existingShell ? ownership.filter(part => !exterior.has(part.partId)).map(part => part.partId) : []);
+  const inputs = context.unitScope?.inputs;
+  const reads = new Map<string, Set<string>>();
   function starter(): WorkflowJob[] {
     const recipes = interior && scope.shell?.source === "imported_shell" ? importedInteriorJobs(scene.interior!, palette)
       : starterJobs(phase, scene, palette, run.preset);
+    for (const job of recipes) reads.set((partPrefix ?? "") + job.partId, job.roles);
     return recipes.map(job => ({ partId: job.partId, guideId: job.guideId, ...starterJobSource(job, scene), replacePart }));
   }
   let jobs = (authored ?? starter()).map(job => ({ ...job, partId: (partPrefix ?? "") + job.partId }));
@@ -179,19 +186,32 @@ async function compileConstruction(nodeId: WorkflowBuildNode, input: ReturnType<
     }
     if (owners.has(job.partId) && (requested || !authored && interior)) job.replacePart = true;
   }
+  if (draft) {
+    const budget = sceneToolBudget("workflow construction", { signal });
+    const meter = new SceneToolMeter(budget);
+    preflightToolRows(blocks, budget, meter);
+    preflightToolRows(draft.changes, budget, meter);
+  }
   const scopeBlocks = draft ? materializeWorkflowBlocks(blocks, draft.changes) : blocks;
   const baseline = interiorShellReview(run, nodeId, scene)?.baseline;
   const candidate = await compileWorkflowBatch({ projectId: context.projectId, baseMarker: run.baseMarker,
     baseGeneration: context.revision, nodeId, engine: "scoped_v2", phase,
-    seed, autoConnect, palette, jobs,
+    seed, autoConnect, palette, jobs, trackPaletteReads: !!inputs?.palette,
     shellBaseline: baseline,
     scene: { ...scene, ownership, ...(!interior && { shellLock: undefined, scopeLock: undefined, interior: undefined }) },
     scope: { ...context, blocks: scopeBlocks, expandable: false } }, signal, async (job, jobSignal) => {
       try {
-        if (!existingShell) return await compile(job, jobSignal);
+        const compilePart = async (request: typeof job) => {
+          const { paletteReads, ...candidate } = await compile(request, jobSignal);
+          const roles = reads.get(job.partId) ?? new Set<string>();
+          for (const role of paletteReads ?? []) roles.add(role);
+          reads.set(job.partId, roles);
+          return candidate;
+        };
+        if (!existingShell) return await compilePart(job);
         const { partId, scene } = job;
         const ownership = exchangeBuriedOwner(scene.ownership, partId, partId, heldShellOwner);
-        const rebuilt = await compile({ ...job, scene: { ...scene, ownership } }, jobSignal);
+        const rebuilt = await compilePart({ ...job, scene: { ...scene, ownership } });
         return { ...rebuilt, ownership: exchangeBuriedOwner(rebuilt.ownership, partId, heldShellOwner, partId),
           affectedPartIds: rebuilt.affectedPartIds.filter(id => !protectedParts.has(id)) };
       }
@@ -201,7 +221,17 @@ async function compileConstruction(nodeId: WorkflowBuildNode, input: ReturnType<
       }
     });
   signal?.throwIfAborted();
-  const candidateId = await workflowDigest([candidate.candidateId, draft?.candidateId, run.runId, run.nodes[nodeId].attempt]);
+  if (inputs && (inputs.palette || inputs.layout.grid || inputs.layout.floorElevations)) {
+    const shared = inputs.palette?.roles.filter(r=>palette.roles.some(p=>p.roleId===r.roleId && p.state===r.state)) ?? [];
+    candidate.ownership = candidate.ownership.map(record=>{
+      const referenced = reads.get(record.partId);
+      if (!referenced || !ids.has(record.partId)) return record;
+      const roles = shared.filter(r => referenced.has(r.roleId)).map(r => r.roleId);
+      return { ...record,inputHash:siteInputHash(inputs,record.inputHash,roles) };
+    });
+  }
+  const candidateId = await workflowDigest([candidate.candidateId, draft?.candidateId, run.runId, run.nodes[nodeId].attempt,
+    ...(inputs ? [inputs] : [])]);
   const final = { ...candidate, candidateId, ...(catalog && { catalogHash: palette.catalogHash }) };
   let result: WorkflowCandidate;
   if (draft) result = baseline ? await foldDraft(blocks, draft, final, { scene, baseline }) : foldDraft(blocks, draft, final);
@@ -224,9 +254,11 @@ export const buildRunner: WorkflowRunner<"build", WorkflowBuildNode> = {
   prepare({ input, node, run, context, history, buildScope }: BuildRunnerContext, config) {
     const scope = requirePreparedScope(buildScope);
     const prepared = prepareConstruction(node, input, run, config, scope);
-    return async ({ run, signal }) => {
-      const candidate = await compileConstruction(node, prepared, config, run, context, scope, history.blocks(),
-        signal, runWorkflowCandidateWorker, history.retainedUsage);
+    return async ({ run, signal, compileConstruction: compile }) => {
+      if (!compile) throw new Error("Construction requires a workflow compiler.");
+      const blocks = readForTool(workflowToolQuery(context.query), null, sceneToolBudget("workflow construction", { signal }));
+      const candidate = await compileConstruction(node, prepared, config, run, context, scope, blocks,
+        signal, compile, history.retainedUsage);
       return { artifact: { nodeId: node, candidate } };
     };
   },

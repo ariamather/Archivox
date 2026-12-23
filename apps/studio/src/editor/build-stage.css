@@ -94,4 +94,10 @@
 .layer-control > input[type=number] { width: 43px; min-height: 25px; padding: 2px 3px; }
 .layer-control .ghost { display: flex; align-items: center; gap: 2px; font-size: 11px; }
 .layer-control .ghost input { margin: 0 2px 0 4px; }
-.layer-step { width: 23px; min-height: 23px; padding: 0; }
+.virtual-layer { white-space: nowrap; color: #366649; }
+.layer-step[data-preview] { position: relative; }
+.layer-step[data-preview]:is(:hover, :focus-visible)::after {
+  content: attr(data-preview); position: absolute; z-index: 2; bottom: 100%; right: 0; padding: 5px 8px;
+  border-radius: 4px; background: #263b36; color: white; pointer-events: none;
+}
+.layer-step { min-width: 23px; white-space: nowrap; min-height: 23px; padding: 0; }

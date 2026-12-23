@@ -1,6 +1,7 @@
-type NativeBridge = { invoke<T>(command: string, args?: Record<string, unknown>): Promise<T> };
+export type NativeBridge = { invoke<T>(command: string, args?: Record<string, unknown>): Promise<T> };
 
 export function getNativeBridge(): NativeBridge | undefined {
+  if (typeof window === "undefined") return undefined;
   const host = window as Window & { __TAURI__?: { core?: NativeBridge } };
   return host.__TAURI__?.core;
 }

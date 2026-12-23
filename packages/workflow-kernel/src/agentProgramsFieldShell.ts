@@ -1,5 +1,5 @@
 import type { Position } from "../../core/src/parts.ts";
-import { blockState, stateParts } from "../../schematic/src/exchange-common.ts";
+import { blockState, stateParts } from "@voxel-studio/schematic/nbt";
 import type { createWorkflowOwnership } from "./agentProgramsOwnership.ts";
 import type { protectedPlans } from "./agentProgramsProtectedPlans.ts";
 import { programLimits } from "./agentProgramsModel.ts";

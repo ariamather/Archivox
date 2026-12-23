@@ -1,6 +1,6 @@
 import type { Position } from "../../core/src/parts.ts";
 import { axes, mapPosition } from "../../core/src/workflowGeometry.ts";
-import { blockState, stateParts } from "../../schematic/src/exchange-common.ts";
+import { blockState, stateParts } from "@voxel-studio/schematic/nbt";
 import { rotateBlockState, type QuarterTurn } from "../../mod-resources/src/state-rotation.ts";
 import type { workflowMaterials } from "./agentProgramsV2Model.ts";
 

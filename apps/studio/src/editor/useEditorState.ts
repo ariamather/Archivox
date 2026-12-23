@@ -1,9 +1,13 @@
+import { acceptsStroke, activeSite } from "../site/session.ts";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { clipBoundsFromBox, normalizeFilterSpec, type FilterSpec, type SceneBlock, type ScenePart } from "../../../../packages/core/src/index";
 import { partMatcher } from "../../../../packages/core/src/parts";
+import { sameBlock } from "../../../../packages/core/src/sceneValues.ts";
 import { integerInRange } from "../../../../packages/core/src/workflowNumbers.ts";
+import { planGrowth } from "../../../../packages/agent-tools/src/planGrowth.ts";
 import { buildProjectBounds } from "../../../../packages/agent-tools/src/build-edit";
 import { parseBlockState } from "../../../../packages/mod-resources/src/blockstates";
+import type { TemplateEdit } from "../../../../packages/mod-resources/src/block-templates.ts";
 import { emptyInspection, type InspectionSettings } from "../../../../packages/project-file/src/inspection";
 import type { AgentStructureView, AgentViewCommand } from "../agentStructure";
 import type { AgentViewportCapture, AgentViewportMemory, AgentViewportNavigation } from "../BuildViewport";
@@ -17,11 +21,13 @@ import { perf } from "../perf.ts";
 import { emptyScene } from "../projectSceneProjection.ts";
 import { projectContainsBox, projectViewportKey } from "../projectSize.ts";
 import { air, palette, type Size } from "../scene";
-import type { Asset, AssetVersion } from "../storage";
+import type { Asset, AssetVersion } from "../projectStore/assets.ts";
 import type { StudioSymbol } from "../StudioIcon";
 import type { useProjectSession, StageProjectEdit } from "../project/useProjectSession.ts";
 import type { useProjectFiles } from "../project/useProjectFiles.ts";
 import { beginEdit, projectPerfToken, type EditMeasurement } from "../project/sessionPerformance.ts";
+import { captureEditorGesture, cellBox, verifyTemplateGesture, type EditorBox } from "../projectStore/session.ts";
+import { useEditorLivePolicy } from "./useEditorLivePolicy.ts";
 
 export const tools: readonly [Tool, StudioSymbol, string, string][] = [
   ["place", "plus", "放置", "B"], ["erase", "erase", "擦除", "E"],
@@ -57,7 +63,7 @@ type Inputs = {
   saveExport: ReturnType<typeof useProjectFiles>["saveExport"];
 };
 
-function useViewportState(size: Size | undefined, projectSession: string, sessionHandle: Inputs["session"]["handle"]) {
+function useViewportState(size: Size | undefined, maxLayer: number, projectSession: string, sessionHandle: Inputs["session"]["handle"]) {
   const [storedEndLayer, setEndLayer] = useState<number>();
   const [storedPartId, setPartId] = useState<string>();
   const [storedLayer, setLayer] = useState(0);
@@ -74,7 +80,7 @@ function useViewportState(size: Size | undefined, projectSession: string, sessio
   const agentViewportMemory = useMemo<AgentViewportMemory>(() => ({ current: null }), [viewportKey]);
   const committedViewport = useRef(agentViewportMemory);
   const viewportChanged = committedViewport.current !== agentViewportMemory;
-  const layer = size ? Math.max(0, Math.min(storedLayer, size.height - 1)) : storedLayer;
+  const layer = size ? Math.max(0, Math.min(storedLayer, viewportChanged ? size.height - 1 : maxLayer)) : storedLayer;
   const clearSelection = viewportChanged && size && !selectionFits(size, storedLayer, storedEndLayer, storedSelected,
     storedArea, storedMarked, storedSharedSelection);
   const endLayer = clearSelection ? undefined : storedEndLayer;
@@ -139,9 +145,16 @@ export function useEditorState({ session, title, dismissDialog, isKeyboardBlocke
   const agentCapture: AgentViewportCapture = useRef(null);
   const agentNavigation: AgentViewportNavigation = useRef(null);
   const canvasArea = useRef<HTMLDivElement>(null);
+  const height = project?.size.height ?? 1;
+  const virtualLayer = !!project?.expandable && planGrowth(project.size, true,
+    [{ x: 0, y: height, z: 0, state: brush }]).ok;
+  const maxLayer = virtualLayer ? height : height - 1;
   const { viewportKey, agentViewportMemory, viewportIsCurrent, layer, endLayer, partId, selected, area, marked, sharedSelection,
     hover, cut, clip, structureView, agentViewCommand, setLayer, setEndLayer, setPartId, setSelected, setArea, setMarked, setSharedSelection,
-    setHover, setCut, setClip, setStructureView, setAgentViewCommand, clearRegion } = useViewportState(project?.size, projectSession, sessionHandle);
+    setHover, setCut, setClip, setStructureView, setAgentViewCommand, clearRegion } = useViewportState(project?.size, maxLayer, projectSession, sessionHandle);
+  const historySelection = useMemo(() => ({}), [viewportKey, layer, endLayer, partId, selected, area, marked, sharedSelection, freeView]);
+  const committedHistorySelection = useRef(historySelection);
+  useLayoutEffect(() => { committedHistorySelection.current = historySelection; }, [historySelection]);
 
   // BuildViewport resets the current pointer gesture when this callback changes.
   const onViewportFreeView = useCallback((active: boolean) => setFreeView(active), [viewportKey]);
@@ -178,9 +191,24 @@ export function useEditorState({ session, title, dismissDialog, isKeyboardBlocke
     return projectActions.edit(sessionHandle, action, stage, title, measurement);
   }
 
+  function editBlocks(action: string, footprint: EditorBox, blocks: SceneBlock[],
+    part?: ScenePart, measurement?: EditMeasurement, mask?: ReadonlySet<string>) {
+    const policy = livePolicy.read();
+    const live = sessionHandle?.readProject();
+    if (!policy || !live) { recordEditRejection(action, "handler", measurement); return; }
+    if (!acceptsStroke(activeSite(), footprint, mask)) {
+      setError("笔刷跨出当前单元领地，整次操作已取消。请切换单元或提议扩地。");
+      return;
+    }
+    const capture = captureEditorGesture(footprint, blocks, position => live.history.blockAt(position), mask);
+    return policy.withGesture(capture, () => edit(action, history => history.stageEdit({
+      blocks, ...(part && { partChanges: [part] }),
+    }), undefined, measurement));
+  }
+
   function moveHistory(action: string, destination: (cursor: number, latest: number) => number) {
     if (freeView) { recordEditRejection(action, "handler"); return; }
-    return projectActions.moveHistory(sessionHandle, action, destination);
+    return projectActions.moveHistory(sessionHandle, action, destination, () => committedHistorySelection.current === historySelection);
   }
 
   const listedLayers = useMemo(() => {
@@ -194,15 +222,25 @@ export function useEditorState({ session, title, dismissDialog, isKeyboardBlocke
   // blockAt copies its result. Keep the expected block stable for the editor's async load and apply.
   const focused = useMemo(() => selectedX === undefined || selectedZ === undefined ? undefined
     : history?.blockAt({ x: selectedX, y: layer, z: selectedZ }), [history, selectedX, selectedZ, layer]);
-  const templateApply = useRef<(next: SceneBlock, expected: SceneBlock) => void | Promise<void>>(null);
+  const templateFocus = useRef<{ block: SceneBlock | undefined; freeView: boolean }>(null);
+  const templateApply = useRef<(next: SceneBlock, expected: SceneBlock, prepared: TemplateEdit) => void | Promise<void>>(null);
   useLayoutEffect(() => {
-    templateApply.current = (next, expected) => {
-      if (!sessionHandle?.isCurrent() || focused !== expected || buildPositionKey(next) !== buildPositionKey(expected)) return;
-      return edit("blockTemplate", history => history.stageEdit({ blocks: [next] }));
+    templateFocus.current = { block: focused, freeView };
+    templateApply.current = async (next, expected, prepared) => {
+      const blockId = parseBlockState(expected.state)?.id;
+      if (!sessionHandle?.isCurrent() || !blockId || templateFocus.current?.block !== expected || templateFocus.current.freeView) return;
+      const writer = sessionHandle.bindWriter();
+      const edit = structuredClone(prepared);
+      const dataVersion = project?.document?.dataVersion;
+      const verified = await verifyTemplateGesture(expected, next, edit, dataVersion);
+      if (!writer.isCurrent() || templateFocus.current?.block !== expected || templateFocus.current.freeView || editLocked() ||
+          !sameBlock(sessionHandle?.readProject()?.history.blockAt(expected), expected)) return;
+      await editBlocks("blockTemplate", cellBox(expected), [verified]);
     };
-    return () => { templateApply.current = null; };
+    return () => { templateApply.current = null; templateFocus.current = null; };
   });
-  const applyFocusedTemplate = useCallback((next: SceneBlock, expected: SceneBlock) => templateApply.current?.(next, expected), []);
+  const applyFocusedTemplate = useCallback((next: SceneBlock, expected: SceneBlock, prepared: TemplateEdit) =>
+    templateApply.current?.(next, expected, prepared), []);
   const toolsDisabled = Boolean(busy) || dirty;
   const editingDisabled = Boolean(busy) || Boolean(projectActions.readBlocked().edit) || freeView;
 
@@ -270,25 +308,39 @@ export function useEditorState({ session, title, dismissDialog, isKeyboardBlocke
 
   function changeLayer(next: number) {
     if (!project || !Number.isInteger(next)) return;
-    setLayer(Math.max(0, Math.min(project.size.height - 1, next)));
+    setLayer(Math.max(0, Math.min(maxLayer, next)));
     clearRegion();
     setHover(null);
   }
 
   function setCell(cell: Cell, action: Tool = tool, elevation = layer) {
     const project = sessionHandle?.readProject();
-    if (!project || ![cell.x, cell.z, elevation].every(Number.isInteger) ||
-        !insideBuildGrid(project.size, cell.x, elevation, cell.z)) return;
+    if (!project || ![cell.x, cell.z, elevation].every(Number.isSafeInteger)) return;
+    const position = { x: cell.x, y: elevation, z: cell.z };
+    if (writesBlocks(action) && !acceptsStroke(activeSite(), cellBox(position))) {
+      setError("邻接单元只读，请先切换聚焦单元。");
+      return;
+    }
+    if (Math.min(cell.x, cell.z, elevation) < 0) return;
+    if (!insideBuildGrid(project.size, cell.x, elevation, cell.z)) {
+      const preview = planGrowth(project.size, !!project.expandable, [{ ...position, state: brush }]);
+      if (!preview.ok) {
+        if (action === "place") setError("无法在此处扩展，请先调整工程尺寸。");
+        return;
+      }
+      if (action !== "place" && (elevation !== maxLayer || cell.x >= project.size.width || cell.z >= project.size.length)) return;
+    }
     const changesBlocks = writesBlocks(action);
     if (freeView || changesBlocks && editLocked()) {
       if (changesBlocks) recordEditRejection(action, "handler");
       return;
     }
     const measurement = perf && changesBlocks ? beginEdit(action, project) : undefined;
-    setLayer(elevation);
-    setSelected({ x: cell.x, z: cell.z });
-    clearRegion();
-    if (!changesBlocks) return;
+    if (!changesBlocks || !region) {
+      setLayer(elevation);
+      setSelected({ x: cell.x, z: cell.z });
+    }
+    if (!changesBlocks) { clearRegion(); return; }
     const state = action === "place" ? brush : air;
     const existing = project.history.blockAt({ ...cell, y: elevation });
     const next = paintBlock({ x: cell.x, y: elevation, z: cell.z }, state, existing);
@@ -296,7 +348,7 @@ export function useEditorState({ session, title, dismissDialog, isKeyboardBlocke
       if (measurement) perf?.mark("inputNoop", measurement);
       return;
     }
-    void edit(action, history => history.stageEdit({ blocks: [next] }), undefined, measurement);
+    void editBlocks(action, cellBox(next), [next], undefined, measurement);
   }
 
   function applyFocusedProperties(state: string, expected: string) {
@@ -307,7 +359,7 @@ export function useEditorState({ session, title, dismissDialog, isKeyboardBlocke
     }
     const previous = parseBlockState(expected);
     if (!previous || parseBlockState(state)?.id !== previous.id) return;
-    void edit("blockProperties", history => history.stageEdit({ blocks: [{ ...focused, state }] }));
+    void editBlocks("blockProperties", cellBox(focused), [{ ...focused, state }]);
   }
 
   function chooseTool(next: Tool) {
@@ -381,10 +433,11 @@ export function useEditorState({ session, title, dismissDialog, isKeyboardBlocke
     return { min: point, max: point };
   }, [region, selected, layer]);
   const selectionKind = marked?.kind ?? (area ? "area" : selected ? "cell" : null);
-  const rangeKey = useMemo(() => JSON.stringify([projectSession, selectionKind, partId, agentRange,
-    mask ? Array.from(mask).sort() : null]), [projectSession, selectionKind, partId, agentRange, mask]);
+  const rangeKey = useMemo(() => JSON.stringify([viewportKey, layer === height, selectionKind, partId, agentRange,
+    mask ? Array.from(mask).sort() : null]), [viewportKey, layer, height, selectionKind, partId, agentRange, mask]);
   const currentBuildSelection: BuildSelection | null = marked?.kind === "blocks" && marked.positions.length ? marked
     : agentRange ? { kind: "box", ...agentRange } : null;
+  const livePolicy = useEditorLivePolicy(sessionHandle, { selection: region ?? null, selectionMask: mask });
 
   function selectPart(part: ScenePart) {
     if (freeView) return;
@@ -466,17 +519,15 @@ export function useEditorState({ session, title, dismissDialog, isKeyboardBlocke
     }
     const latest = sessionHandle?.readProject();
     const measurement = latest && beginEdit("fill", latest);
-    const existing = new Map(selection.blocks.map(block =>
-      [[block.x + min.x, block.y + min.y, block.z + min.z].join(","), block] as const));
     const changes: SceneBlock[] = [];
     function fill({x,y,z}: Position) {
-      const previous = existing.get([x, y, z].join(","));
+      const previous = latest?.history.blockAt({ x, y, z });
       const next = paintBlock({ x, y, z }, brush, previous);
       if (next.state !== previous?.state) changes.push(next);
     }
     if (marked?.kind === "blocks") marked.positions.forEach(fill);
     else for (let y = min.y; y <= max.y; y++) for (let z = min.z; z <= max.z; z++) for (let x = min.x; x <= max.x; x++) fill({x,y,z});
-    void edit("fill", history => history.stageEdit({ blocks: changes }), undefined, measurement);
+    void editBlocks("fill", bounds, changes, undefined, measurement, mask);
   }
 
   function updateInspection(inspection: InspectionSettings) {
@@ -491,15 +542,17 @@ export function useEditorState({ session, title, dismissDialog, isKeyboardBlocke
     }
     const min = { ...selected, y: layer };
     const max = { x: min.x + version.size.width - 1, y: min.y + version.size.height - 1, z: min.z + version.size.length - 1 };
-    if (max.x >= project.size.width || max.y >= project.size.height || max.z >= project.size.length) {
-      setError("放置后会超出工程边界。请换一个起点。");
+    const part = { id: crypto.randomUUID(), name: asset.title, min, max };
+    const blocks = version.blocks.map((block) => ({
+      ...block, x: min.x + block.x, y: min.y + block.y, z: min.z + block.z,
+    }));
+    const preview = planGrowth(project.size, !!project.expandable, blocks);
+    if (!preview.ok || !projectContainsBox(preview.plan.size, part)) {
+      setError(preview.ok ? "素材部件包含越界空气，请先调整工程尺寸或缩小素材范围。" : "素材超出工程边界，请先调整工程尺寸。");
       return;
     }
     dismissDialog();
-    const part = { id: crypto.randomUUID(), name: asset.title, min, max };
-    void edit("placeAsset", history => history.stageEdit({ blocks: version.blocks.map((block) => ({
-      ...block, x: min.x + block.x, y: min.y + block.y, z: min.z + block.z,
-    })), partChanges: [part] }));
+    void editBlocks("placeAsset", { min, max }, blocks, part);
   }
 
   const settings = project?.inspection ?? emptyInspection;
@@ -521,7 +574,7 @@ export function useEditorState({ session, title, dismissDialog, isKeyboardBlocke
   }
 
   function changeEndLayer(next: number) {
-    if (!project || !integerInRange(next, 0, project.size.height - 1)) return;
+    if (!project || !integerInRange(next, 0, maxLayer)) return;
     setEndLayer(next);
     setPartId(undefined);
   }
@@ -555,9 +608,8 @@ export function useEditorState({ session, title, dismissDialog, isKeyboardBlocke
 
   function saveNote(pitch: number) {
     if (!focused || !integerInRange(pitch, 0, 24)) return;
-    void edit("notePitch", history => history.stageEdit({
-      blocks: [{ ...focused, state: redstoneState(focused.state, "note", String(pitch)) }],
-    }));
+    const state = redstoneState(focused.state, "note", String(pitch));
+    void editBlocks("notePitch", cellBox(focused), [{ ...focused, state }]);
   }
 
   function exportLedger(csv: string, scope: string) {
@@ -580,10 +632,10 @@ export function useEditorState({ session, title, dismissDialog, isKeyboardBlocke
   }
 
   return {
-    query, circuit, perfToken, projectSession, toolsDisabled, editingDisabled,
+    query, circuit, perfToken, projectSession, toolsDisabled, editingDisabled, livePolicy,
     selection: { selected, selectedPosition, area, hover, marked, sharedSelection, endLayer, focused, region, mask, asset: selection,
       viewSelection, agentRange, rangeKey, currentBuildSelection },
-    view: { mode: view, layer, tool, brush, ghost, side, freeView, clip, cut, structureView,
+    view: { mode: view, layer, maxLayer, tool, brush, ghost, side, freeView, clip, cut, structureView,
       filter, listedLayers, wholeLedger, settings },
     parts: { all: parts, selected: selectedPart, id: partId, hidden, isolated, agentIsolated },
     viewport: { viewportKey, canvasArea, agentCapture, agentViewportMemory, agentNavigation, agentViewCommand, onViewportFreeView },

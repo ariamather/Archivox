@@ -16,10 +16,10 @@ export function downloadRevision(input: Record<string, unknown>, current: number
 export function pinnedRenderTarget(build: AgentBuildBinding, guard: CaptureGuard) {
   // Direct viewport callers have no dispatch queue. Their capture guard verifies the pin before returning.
   const { pin = publicationPin(build.acquireConfirmedRead, () => {}) } = guard;
-  const signal = captureSignal(guard.signal, build.handle.signal);
+  const signal = captureSignal(guard.signal, build.handle.signal) ?? build.handle.signal;
   checkCapture(signal);
   pin.verify();
-  const { verifyNow = pin.verify, saveCheck = () => verifySavedHead(pin.snapshot.head) } = guard;
+  const { verifyNow = pin.verify, saveCheck = () => verifySavedHead(pin.snapshot.head, { signal, verifyCurrent: pin.verify }) } = guard;
   return { ...guard, saveCheck, verifyNow, pin, project: pin.project, signal };
 }
 

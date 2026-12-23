@@ -7,6 +7,10 @@ type Leaf<V> = { level: 0; coords: ScenePageCoords; value: V; size: number; boun
 type Branch<V> = { level: number; coords: ScenePageCoords; children: readonly Node<V>[]; size: number; bounds?: ClipBounds };
 type Node<V> = Leaf<V> | Branch<V>;
 
+export function validScenePageCoords({ px, py, pz }: ScenePageCoords): boolean {
+  return [px, py, pz].every(n => Number.isInteger(n) && n >= -bias && n < bias);
+}
+
 function tile(value: number, width: number) {
   return Math.floor((value + bias) / width);
 }
@@ -40,12 +44,13 @@ function replace<V>(node: Node<V> | undefined, at: ScenePageCoords, leaf: Leaf<V
   while (!sameTile(node.coords, at, level)) level++;
   if (level !== node.level) return leaf ? branch(level, [node, leaf]) : node;
   if (!("children" in node)) return leaf;
+  const index = node.children.findIndex(child => sameTile(child.coords, at, level - 1));
+  const current = node.children[index];
+  const next = replace(current, at, leaf);
+  if (next === current) return node;
   const children = node.children.slice();
-  const index = children.findIndex(child => sameTile(child.coords, at, level - 1));
-  const next = replace(children[index], at, leaf);
-  if (index < 0) {
-    if (next) children.push(next);
-  } else if (next) children[index] = next;
+  if (index < 0) children.push(next!);
+  else if (next) children[index] = next;
   else children.splice(index, 1);
   return branch(level, children);
 }
@@ -70,10 +75,13 @@ export class ScenePageDirectory<V> implements ReadonlyMap<ScenePageKey, V> {
   get bounds() { return this.#node?.bounds; }
 
   withPage(coords: ScenePageCoords, value: V | undefined, bounds?: ClipBounds) {
-    if (![coords.px, coords.py, coords.pz].every(n => Number.isInteger(n) && n >= -bias && n < bias)) throw new RangeError("Invalid page coordinates");
+    if (!validScenePageCoords(coords)) throw new RangeError("Invalid page coordinates");
+    const ownedBounds = bounds && Object.freeze({ ...bounds });
+    const leaf = value === undefined ? undefined : { level: 0 as const, coords: Object.freeze({ ...coords }), value, size: 1, bounds: ownedBounds };
+    const node = replace(this.#node, coords, leaf);
+    if (node === this.#node) return this;
     const next = new ScenePageDirectory<V>();
-    const leaf = value === undefined ? undefined : { level: 0 as const, coords: Object.freeze({ ...coords }), value, size: 1, bounds };
-    next.#node = replace(this.#node, coords, leaf);
+    next.#node = node;
     return next;
   }
 

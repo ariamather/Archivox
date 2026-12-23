@@ -1,4 +1,5 @@
 import { MUtf8Decoder } from "mutf-8";
+import { gzipSync } from "fflate";
 import { TAG } from "nbtify";
 
 const mib = 1024 * 1024;
@@ -50,6 +51,15 @@ export async function inflateSchematic(bytes: Uint8Array): Promise<Uint8Array> {
     offset += chunk.byteLength;
   }
   return output;
+}
+
+/** Canonicalize generated Desktop genMC source bytes across JS runtimes. */
+export async function canonicalDesktopSchematicGzip(bytes: Uint8Array): Promise<Uint8Array> {
+  if (bytes.byteLength > MAX_SCHEMATIC_FILE_BYTES) throw new Error("Generated schematic exceeds the 32 MiB file limit.");
+  const raw = await inflateSchematic(bytes);
+  const result = gzipSync(raw, { mtime: 0 });
+  if (result.byteLength > MAX_SCHEMATIC_FILE_BYTES) throw new Error("Canonical schematic exceeds the 32 MiB file limit.");
+  return result;
 }
 
 /** Checks bounds and rejects ambiguous names before the NBT library makes objects. */

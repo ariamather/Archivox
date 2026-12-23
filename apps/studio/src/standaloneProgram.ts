@@ -6,10 +6,10 @@ import { buildProjectBounds } from "../../../packages/agent-tools/src/build-edit
 import { integerInRange } from "../../../packages/core/src/workflowNumbers.ts";
 import { AIR } from "../../../packages/schematic/src/exchange-common.ts";
 import {
-  expandedProgramExtent, programLimits, recordProgramRegion, validBuildPosition,
+  assertProgramWrite, expandedProgramExtent, programLimits, programWriteLimit, recordProgramRegion, validBuildPosition,
   type ProgramDelta, type ProgramRegion, type ProgramScope,
 } from "@voxel/workflow-kernel/agentProgramsModel";
-import { assertWorkflowWrite, workflowMaterials, workflowWriteTarget, type CompileWorkflowCandidateRequest } from "@voxel/workflow-kernel/agentProgramsV2Model";
+import { workflowMaterials, workflowWriteTarget, type CompileWorkflowCandidateRequest } from "@voxel/workflow-kernel/agentProgramsV2Model";
 import { buildAxes, buildPositionKey, containsBuildPosition, type BuildVolume } from "@voxel/workflow-kernel/buildInspection";
 import { bindWorkflowPalette, workflowCatalogFingerprint } from "@voxel/workflow-kernel/workflowPalette";
 import { verifyTemplateEntityChanges } from "@voxel/workflow-kernel/workflowTemplateEntities";
@@ -18,13 +18,14 @@ import { assertGuideBox, withBuildContext, type BuildContext } from "./buildCont
 import { workflowMarker, type ExecutionRow } from "./workflowExecutionStorage.ts";
 import { workflowAvailableCommands } from "./workflowCommandDispatcher.ts";
 import type { WorkflowCaller } from "./workflowEndpoint.ts";
-import type { ProjectHead } from "./projectPersistenceProtocol.ts";
+import type { ProjectHead } from "./projectStore/records.ts";
 import { executeConstruction, exteriorProgramJob } from "./workflowExecution.ts";
 import { runWorkflowCandidateWithDiagnostics } from "./agentProgramsV2.ts";
 
 export type WorkflowProgramTarget = { partId: string; guideId: string };
 export type StrictProgramSource = { code: string; seed: number; autoConnect: boolean; target: WorkflowProgramTarget };
-export type ProgramSnapshot = { build: BuildContext; head: ProjectHead; history: SceneHistory; workflow?: ExecutionRow };
+export type ProgramSnapshot = { build: BuildContext; head: Pick<ProjectHead, "id" | "summary" | "generation">;
+  history: SceneHistory; workflow?: ExecutionRow };
 
 const noSelection = () => new RangeError("There are no writable cells in the active selection.");
 const buildPart = ["build"];
@@ -50,7 +51,7 @@ function maskBounds(mask: ReadonlySet<string>, limits: BuildVolume, needsBounds:
   for (const key of mask) {
     const [x, y, z] = key.split(",").map(Number);
     const point = { x, y, z };
-    if (!validBuildPosition(point) || buildPositionKey(point) !== key || !containsBuildPosition(limits, point)) continue;
+    if (!validBuildPosition(point, limits.max) || buildPositionKey(point) !== key || !containsBuildPosition(limits, point)) continue;
     if (!needsBounds) return limits;
     if (!bounds) bounds = { min: { ...point }, max: { ...point } };
     else for (const axis of buildAxes) {
@@ -63,9 +64,8 @@ function maskBounds(mask: ReadonlySet<string>, limits: BuildVolume, needsBounds:
 }
 
 function writablePlot(scope: ProgramScope) {
-  const { expandable, projectBounds, writeRange, writeMask } = scope;
-  const limit = programLimits.maxPlotAxis - 1;
-  const bounds = expandable ? { min: projectBounds.min, max: { x: limit, y: limit, z: limit } } : projectBounds;
+  const { projectBounds, writeRange, writeMask } = scope;
+  const bounds = { min: projectBounds.min, max: programWriteLimit(scope) };
   const range = writeRange ? intersect(bounds, writeRange) : bounds;
   return writeMask ? maskBounds(writeMask, range, !writeRange) : writeRange ? range : projectBounds;
 }
@@ -73,7 +73,6 @@ function writablePlot(scope: ProgramScope) {
 function validateGeometry(scope: ProgramScope, macro: NonNullable<ScopedProgramOptions["macro"]>) {
   const size = requiredMacroBounds(macro, scope.size);
   const bounds = buildProjectBounds(size);
-  expandedProgramExtent(scope.projectBounds.max, bounds.max);
   const context = { ...scope, projectBounds: scope.expandable ? bounds : scope.projectBounds };
   let maskVisits = 0;
   for (const box of [...macro.guides.flatMap(guide => guide.boxes), ...macro.storeys.map(storey => storey.floor)]) {
@@ -100,25 +99,24 @@ export async function standaloneRequest(snapshot: ProgramSnapshot, code: string,
   const request = { code, seed, nodeId: "build.whole", projectId: head.id, baseGeneration: head.generation,
     baseMarker: workflowMarker(history), engine: "scoped_v2", phase: "whole", partId: "build", guideId,
     scope: { ...scope, writeRange: scope.writeRange || scope.writeMask ? plot : null }, scene: { guides, ownership: [], macro },
-    palette, allowOverwriteUnowned, autoConnect, replacePart: false,
+    palette, allowOverwriteUnowned, autoConnect, replacePart: false, standalone: true,
     ...(scope.expandable && !scope.writeRange && !scope.writeMask && !macro && { expandStandalonePlot: true }),
   } satisfies CompileWorkflowCandidateRequest;
   return { request, catalogHash };
 }
 
-function visibleDelta(changes: SceneBlock[], writes: number, max: Position): ProgramDelta {
+function visibleDelta(changes: SceneBlock[], writes: number, workflowExtent?: Position): ProgramDelta {
   if (!integerInRange(writes, changes.length, programLimits.maxWrites) || changes.length > programLimits.maxChanges) {
     throw new Error("The construction worker returned an invalid write count.");
   }
   const parts = new Map<string, ProgramRegion>();
-  let extent = max;
   for (const { x, y, z, state } of changes) {
     if (state === AIR) continue;
     const point = { x, y, z };
-    extent = expandedProgramExtent(extent, point);
+    if (workflowExtent) workflowExtent = expandedProgramExtent(workflowExtent, point);
     recordProgramRegion(parts, buildPart, point);
   }
-  return { changes, writes, extent, parts: [...parts.values()] };
+  return { changes, writes, parts: [...parts.values()] };
 }
 
 /** Check the isolated candidate before keeping only its net edits and display metadata. */
@@ -134,15 +132,16 @@ export async function standaloneDelta(request: CompileWorkflowCandidateRequest, 
   }
   const target = workflowWriteTarget(request);
   const { compare } = workflowMaterials(scope.blockCatalog, undefined);
+  const limit = programWriteLimit(scope);
   for (const block of candidate.changes) {
-    assertWorkflowWrite(scope, block);
+    assertProgramWrite(scope, block, limit);
     if (!target.contains(block)) throw new Error(`The construction worker wrote outside target guide ${guideId}.`);
     const before = compare(history.blockAt(block)?.state);
     if (!request.allowOverwriteUnowned && before !== AIR && before !== compare(block.state)) {
       throw new Error("The construction worker overwrote an unowned block without permission.");
     }
   }
-  const delta = visibleDelta(candidate.changes, writes, scope.projectBounds.max);
+  const delta = visibleDelta(candidate.changes, writes);
   await verifyTemplateEntityChanges([], candidate, history.blockAt.bind(history), scope.blockCatalog, scope.templateDataVersion);
   return delta;
 }

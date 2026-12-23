@@ -5,16 +5,35 @@ use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
-use tauri::State;
+use tauri::{ipc::Request, Manager, State, Webview};
 
 pub(crate) mod guidance;
-mod project_gc;
 mod project_protocol;
 mod project_snapshot;
+mod project_store;
+// Preserve the Cargo test selector used by the frozen cross-store driver.
+// Original import names used only by the frozen v6 and crash fixtures.
 mod project_sqlite;
 mod workflow_records;
 
-use project_sqlite::{AttachmentRef, ProjectCreationKey};
+use project_store::commit_envelope;
+pub(crate) use project_store::RecordRuntime;
+pub(crate) use project_store::agent::Document as AgentDocument;
+pub(crate) use project_store::agent::AgentFileEffect;
+
+pub(crate) fn begin_agent_file_effect(app: &tauri::AppHandle, window_label: &str, event: String, kind: &str, project_mode: Option<&str>)
+    -> Result<AgentFileEffect, String> {
+    if window_label != "main" { return Err("Native Agent document is unavailable".into()); }
+    let window = app.get_webview_window("main").ok_or("Native Agent document is unavailable")?;
+    project_store::check_main(window.as_ref())?;
+    AgentFileEffect::begin(app.state::<RecordRuntime>().document()?, event, kind, project_mode)
+}
+
+pub(crate) fn agent_document(app: &tauri::AppHandle) -> Result<AgentDocument, String> {
+    let window = app.get_webview_window("main").ok_or("Native Agent document is unavailable")?;
+    project_store::check_main(window.as_ref())?;
+    Ok(AgentDocument::new(app.state::<RecordRuntime>().document()?))
+}
 
 const MAX_GENERATION: u64 = 9_007_199_254_740_991;
 const MAX_WORKFLOW_PNG_BYTES: usize = 3 * 1024 * 1024;
@@ -511,60 +530,93 @@ fn database_error(error: rusqlite::Error) -> String {
     format!("无法访问本机工程库。{error}")
 }
 
+fn read_nonnegative_integer(row: &rusqlite::Row<'_>, index: usize) -> rusqlite::Result<u64> {
+    let value: i64 = row.get(index)?;
+    u64::try_from(value).map_err(|_| rusqlite::Error::IntegralValueOutOfRange(index, value))
+}
+
 #[tauri::command]
 pub(crate) async fn library_get(
-    library: State<'_, Library>,
-    keys: Option<Vec<Key>>,
-    project_history: Option<String>,
-    attachment_refs: Option<Vec<AttachmentRef>>,
-    creation_op_id: Option<String>,
-    workflow_read_stamp: Option<String>,
+    webview: Webview,
 ) -> Result<Value, String> {
-    let library = library.inner().clone();
-    super::blocking(move || {
-        match (keys, project_history, attachment_refs, creation_op_id, workflow_read_stamp) {
-            (Some(keys), None, None, None, None) => library.get(keys).map(Value::from),
-            (None, history, refs, None, stamp) => {
-                project_snapshot::read(&library, history.as_deref(), refs.as_deref(), stamp.as_deref())
-            }
-            (None, None, None, Some(op_id), None) => library.project_creation_receipt(&op_id),
-            _ => Err(project_snapshot::INVALID_READ.into()),
-        }
-    }).await
+    project_store::check_main(&webview)?;
+    Err("Project reads require the v3 record route".into())
 }
 
 #[tauri::command]
 pub(crate) async fn library_list(
-    library: State<'_, Library>,
-    store: Store,
-    project_id: Option<String>,
+    webview: Webview,
 ) -> Result<Vec<Value>, String> {
-    let library = library.inner().clone();
-    super::blocking(move || library.list(store, project_id.as_deref())).await
+    project_store::check_main(&webview)?;
+    Err("Project lists require the v3 record route".into())
 }
 
 #[tauri::command]
 pub(crate) async fn library_save_workflow_view(
-    library: State<'_, Library>,
-    request: WorkflowViewSave,
+    webview: Webview,
 ) -> Result<bool, String> {
-    let library = library.inner().clone();
-    super::blocking(move || library.save_workflow_view(request)).await
+    project_store::check_main(&webview)?;
+    Err("Workflow view writes require the v3 record route".into())
+}
+
+#[tauri::command(rename = "library_guidance")]
+pub(crate) async fn deny_legacy_guidance(webview: Webview) -> Result<Value, String> {
+    project_store::check_main(&webview)?;
+    Err("Workflow guidance requires the v3 record route".into())
 }
 
 #[tauri::command]
 pub(crate) async fn library_commit(
-    library: State<'_, Library>,
-    project_commit: Option<String>,
-    project_maintenance: Option<String>,
-    project_creation: Option<ProjectCreationKey>,
+    records: State<'_, RecordRuntime>,
+    webview: Webview,
+    request: Request<'_>,
 ) -> Result<Value, String> {
-    let library = library.inner().clone();
-    super::blocking(move || match (project_commit, project_maintenance, project_creation) {
-        (Some(encoded), None, None) => library.project_commit(&encoded),
-        (Some(encoded), None, Some(key)) => library.project_commit_with_creation(&encoded, Some(&key)),
-        (None, Some(encoded), None) => library.maintain_projects(&encoded),
-        _ => Err("请选择一种本机工程库提交方式。".into()),
-    }).await
+    project_store::check_main(&webview)?;
+    let body = commit_envelope(request.body())?;
+    let document = records.document()?;
+    super::blocking(move || document.commit(body)).await
+}
+
+#[tauri::command]
+pub(crate) async fn library_records(
+    records: State<'_, RecordRuntime>,
+    streams: State<'_, super::project_stream::ProjectStreams>,
+    startup: State<'_, super::files::StartupResources>,
+    webview: Webview,
+    request: Request<'_>,
+) -> Result<Value, String> {
+    project_store::check_main(&webview)?;
+    let request = project_store::records_envelope(request.body())?;
+    let document = records.document()?;
+    if request["op"].as_str() == Some("desktopAgentRelay") {
+        let url = webview.url().map_err(|_| "Native Agent document is unavailable")?;
+        let origin = if url.scheme() == "tauri" { "tauri://localhost".to_owned() } else { url.origin().ascii_serialization() };
+        return super::relay::studio_agent(AgentDocument::new(document), &origin, request).await;
+    }
+    if request["op"] == "desktopResources" && matches!(request["resources"]["action"].as_str(), Some("pick" | "startup")) {
+        let action = request["resources"]["action"].as_str().ok_or("Invalid resource action")?;
+        if request != serde_json::json!({"version":3,"op":"desktopResources","resources":{"action":action}}) {
+            return Err("Invalid resource selection request".into());
+        }
+        let startup_files = if action == "startup" {
+            let mut paths = Vec::new();
+            while let Some(path) = startup.take()? { paths.push(path); }
+            Some(paths)
+        } else { None };
+        return super::blocking(move || {
+            let paths = match startup_files {
+                Some(paths) => paths,
+                None => super::files::pick_resource_archives(&webview.window())?,
+            };
+            project_store::check_main(&webview)?;
+            let files = paths.iter().map(|path| super::files::read_resource_archive(path)).collect::<Result<Vec<_>, _>>()?;
+            document.with_records(|route| project_store::resources::import_selected(route, files))
+        }).await;
+    }
+    if request["op"] == "captureImport" {
+        let streams = streams.inner().clone();
+        return super::blocking(move || document.capture_import(&streams, request)).await;
+    }
+    super::blocking(move || document.records(request)).await
 }
 

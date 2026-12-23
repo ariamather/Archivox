@@ -31,9 +31,9 @@ export function TemplateToolbar({ selected, select, choiceDisabled, runActive, c
       </form>;
 }
 
-export function BoardProgress({ action, archiving, loading, blocked, stale, storageError, onReload, problem, clearProblem, notice,
+export function BoardProgress({ action, archiving, loading, blocked, stale, waiting, storageError, onReload, problem, clearProblem, notice,
   currentId, current, currentTitle, total, runActive, cancel, creationIssue, repair }: {
-  action: string; archiving: boolean; loading: boolean; blocked: boolean; stale: boolean; storageError?: string;
+  action: string; archiving: boolean; loading: boolean; blocked: boolean; stale: boolean; waiting: boolean; storageError?: string;
   onReload: () => void; problem: string; clearProblem: () => void; notice: string; runActive: boolean; cancel: () => void;
   currentId?: string | null; current?: Pick<WorkflowNodeState, "status"> | null; currentTitle?: string | null; total: number;
   creationIssue?: string;
@@ -51,7 +51,7 @@ export function BoardProgress({ action, archiving, loading, blocked, stale, stor
       </div>
       {alert && <div className="workflow-board-message">
         <p className="workflow-problem" role="alert">{alert}</p>
-        <button type="button" onClick={onReload}>重新读取状态</button>
+        <button type="button" disabled={waiting} onClick={onReload}>重新读取状态</button>
         {problem && <button type="button" onClick={() => clearProblem()}>清除消息</button>}
       </div>}
       {message && <p className="workflow-board-message" role="status">{message}</p>}

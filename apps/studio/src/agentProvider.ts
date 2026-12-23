@@ -8,6 +8,7 @@ import { ModelCorrections, ToolProtocolError, canonicalCall, correctedNativeTask
   readProviderArguments, readProviderCall, readProviderTurn, registerCallId } from "./agentProtocolCorrection.ts";
 import type { WorkflowMessage } from "./agentWorkflowProvider.ts";
 import { getNativeBridge } from "./nativeBridge.ts";
+import { desktopAgentProviderEvent, type DesktopAgentEvent } from "./projectStore/desktopAdapter.ts";
 
 export type ByokProviderConfig = { kind: "byok"; baseUrl: string; model: string };
 export type ProviderConfig = ByokProviderConfig | { kind: "platform" };
@@ -31,11 +32,11 @@ export type ProviderOptions = {
     context: { selection: boolean; usedView: boolean }) => unknown | Promise<unknown>;
 };
 
-export type ProviderProposal =
+export type ProviderProposal = (
   | { kind: "message"; message: string }
   | { kind: "replace-material"; fromBlockId: string; toBlockId: string }
   | { kind: "workspace"; name: string; action: string; args: Record<string, unknown> }
-  | { kind: "stage"; name: string; args: Record<string, unknown> };
+  | { kind: "stage"; name: string; args: Record<string, unknown> }) & { desktopEvent?: DesktopAgentEvent };
 
 type Content = string | [{ type: "text"; text: string }, { type: "image_url"; image_url: { url: string } }];
 type FunctionCall = { id: string; type: "function"; function: { name: string; arguments: string } };
@@ -216,7 +217,10 @@ function parseTurn(reply: unknown, tools: Map<string, OfferedTool>, seen: Set<st
     if (!offered) throw new ToolProtocolError("schema");
     const callId = id == null ? undefined : registerCallId(id, ids, seen, value => Boolean(secret && value.includes(secret)), badReply);
     const args = readProviderArguments(raw, value => Boolean(secret && containsSecret(value, secret)), badReply);
-    return parseCall(callId, offered, args, raw);
+    const parsed = parseCall(callId, offered, args, raw);
+    const desktopEvent = desktopAgentProviderEvent(reply, callId);
+    return desktopEvent && (parsed.kind === "stage" || parsed.kind === "workspace" || parsed.kind === "replace-material")
+      ? { ...parsed, desktopEvent } : parsed;
   });
   if (calls.length === 1 && calls[0].kind !== "read") return calls[0];
   const reads = calls.filter((entry): entry is ReadCall => entry.kind === "read");
@@ -372,20 +376,24 @@ async function requestNative(
 ) {
   const requestId = crypto.randomUUID();
   const cancel = () => { void native.invoke("provider_cancel", { requestId }).catch(() => {}); };
+  let received = false;
   try {
     await native.invoke("provider_prepare", { requestId });
     signal.addEventListener("abort", cancel, { once: true });
     signal.throwIfAborted();
-    return await native.invoke<unknown>("provider_propose", {
+    const reply = await native.invoke<unknown>("provider_propose", {
       requestId, baseUrl: config.baseUrl, model: config.model, task, selection, ...transcript,
     });
+    signal.throwIfAborted();
+    received = true;
+    return reply;
   } catch (error) {
     signal.throwIfAborted();
     if (error === "response") throw new ToolProtocolError("protocol");
     throw new Error(nativeErrors.get(error) ?? providerErrors.unavailable);
   } finally {
     signal.removeEventListener("abort", cancel);
-    cancel();
+    if (!received) cancel();
   }
 }
 
@@ -427,7 +435,7 @@ function nativeMaterialProposal(reply: unknown): ProviderProposal {
   if (reply.kind === "message" && isNonBlankText(reply.message)) {
     return { kind: "message", message: reply.message };
   }
-  if (reply.kind === "replace-material") return materialProposal(reply);
+  if (reply.kind === "replace-material") return { ...materialProposal(reply), desktopEvent: desktopAgentProviderEvent(reply, "$material") };
   throw badReply();
 }
 

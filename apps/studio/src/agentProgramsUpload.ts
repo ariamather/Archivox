@@ -6,7 +6,7 @@ import { AIR } from "../../../packages/schematic/src/exchange-common.ts";
 import { referenceSha256 } from "../../../packages/project-file/src/referenceAssets.ts";
 import { buildPositionKey } from "@voxel/workflow-kernel/buildInspection";
 import { fromBase64 } from "./nativeBridge.ts";
-import { assertProgramWrite, includeProgramExtent, programBlockMap, programLimits, programSceneState, recordProgramRegion, stageProgramCell,
+import { assertProgramWrite, programBlockMap, programLimits, programSceneState, programWriteLimit, recordProgramRegion, stageProgramCell,
   splitProgramPath, type ProgramDelta, type ProgramRegion, type ProgramScope } from "@voxel/workflow-kernel/agentProgramsModel";
 
 export const uploadLimits = { uploads: 4, chunks: 64, chunkCharacters: 600_000, expiresMs: 30 * 60 * 1000 };
@@ -188,7 +188,7 @@ export async function decodeProgramUpload(data: string, scope: ProgramScope, mod
   if (palette.includes(AIR)) throw new Error("Leave air out of the GMV1 palette. Replace mode removes everything not listed.");
   const parts = decoded.parts.map(splitProgramPath);
   const seen = new Map<string, SceneBlock & { part: string[] }>();
-  const extent = { x: 0, y: 0, z: 0 };
+  const limit = programWriteLimit(scope);
   let visits = 0;
   const { runs } = decoded;
   for (let offset = 0; offset < runs.length; offset += 6) {
@@ -199,8 +199,7 @@ export async function decodeProgramUpload(data: string, scope: ProgramScope, mod
     if (visits > programLimits.maxUploadVisits) throw new RangeError("GMV1 upload visits too many cells.");
     for (let dx = 0; dx < length; dx++) {
       const position = { x: x + dx, y, z };
-      assertProgramWrite(scope, position);
-      includeProgramExtent(extent, position);
+      assertProgramWrite(scope, position, limit);
       seen.set(buildPositionKey(position), { ...position, state: palette[material], part });
       if (seen.size > programLimits.maxUploadCells) throw new RangeError("GMV1 upload exceeds the local cell limit.");
     }
@@ -218,10 +217,10 @@ export async function decodeProgramUpload(data: string, scope: ProgramScope, mod
   if (mode === "replace") for (const [key, { x, y, z }] of base) {
     if (seen.has(key)) continue;
     const position = { x, y, z };
-    assertProgramWrite(scope, position);
+    assertProgramWrite(scope, position, limit);
     stageProgramCell(base, changes, key, position, AIR, compare);
     removed++;
   }
   return { changes: [...changes.values()], parts: [...regions.values()], writes: seen.size + removed, cells: seen.size,
-    ...(seen.size && { extent }), ...(mode === "replace" && { cleared: true }) };
+    ...(mode === "replace" && { cleared: true }) };
 }

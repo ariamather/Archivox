@@ -7,8 +7,9 @@ export function WorkbenchFrame({ header, children, dialogs }: { header: ReactNod
   return <div className="app">{header}{children}{dialogs}</div>;
 }
 
-export function WorkbenchHeader({ workflowLauncher, workflowOpen, libraryActive, hasProject, busy,
+export function WorkbenchHeader({ site, workflowLauncher, workflowOpen, libraryActive, hasProject, busy,
   projectActionsDisabled, exportBusy, openBuilding, openWorkflow, requestProjects, requestAssets, quickExport, exportOptions }: {
+  site?: ReactNode;
   workflowLauncher: Ref<HTMLButtonElement>;
   workflowOpen: boolean;
   libraryActive: boolean;
@@ -35,6 +36,7 @@ export function WorkbenchHeader({ workflowLauncher, workflowOpen, libraryActive,
       <button type="button" aria-label="工程库" title="工程库" aria-current={libraryActive ? "page" : undefined}
         onClick={requestProjects} disabled={!hasProject && busy}><Icon name="folder" /><span>工程库</span></button>
     </nav>
+    {site}
     <div className="header-actions">
       <button type="button" onClick={requestAssets} disabled={!hasProject} aria-label="素材库" title="素材库"><Icon name="grid" /><span>素材库</span></button>
       <button type="button" className="header-export" onClick={quickExport} disabled={projectActionsDisabled || exportBusy} aria-label="导出" title="导出 Sponge v3 蓝图"><Icon name="download" /><span>导出</span></button>
@@ -43,7 +45,7 @@ export function WorkbenchHeader({ workflowLauncher, workflowOpen, libraryActive,
   </header>;
 }
 
-export function ProjectToolbar({ title, queue, busy, dirty, editingDisabled, toolsDisabled, rename, requestProjects, create, chooseImport,
+export function ProjectToolbar({ title, queue, busy, dirty, editingDisabled, toolsDisabled, rename, requestProjects, create, createSite, chooseImport,
   cancelImport, cancelExport }: {
   title: string;
   queue?: ProjectQueueState;
@@ -54,6 +56,7 @@ export function ProjectToolbar({ title, queue, busy, dirty, editingDisabled, too
   rename: () => void;
   requestProjects: () => void;
   create: () => void;
+  createSite: () => void;
   chooseImport: (trigger: HTMLButtonElement) => void;
   cancelImport?: () => void;
   cancelExport?: () => void;
@@ -68,6 +71,8 @@ export function ProjectToolbar({ title, queue, busy, dirty, editingDisabled, too
     {cancelExport && <button type="button" onClick={cancelExport}>取消导出</button>}
     <div className="project-actions">
       <button type="button" className="primary" disabled={toolsDisabled} onClick={create}><Icon name="plus" /><span>新建<span className="project-action-label">建筑</span></span></button>
+      <button type="button" className="project-create-site" aria-label="新建总装" title="新建总装" disabled={toolsDisabled}
+        onClick={createSite}><Icon name="grid" /><span className="project-action-label">新建总装</span></button>
       <button type="button" className="project-import" aria-label="导入蓝图或工程包" title="导入蓝图或工程包" disabled={toolsDisabled} onClick={event => chooseImport(event.currentTarget)}><Icon name="upload" /></button>
     </div>
   </div>;

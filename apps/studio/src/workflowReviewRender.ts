@@ -38,7 +38,7 @@ export async function renderWorkflowReview(request: WorkflowReviewRequest, signa
   const referenceCrop = request.referenceCrop && { ...request.referenceCrop };
   const { view, frame, crop, placement, perspectiveZoom, anchors, ground } =
     prepareWorkflowReferenceView(request.camera, reference, referenceCrop, request.dimensions);
-  const options = { dimensions: frame, perspectiveZoom, showGround: false };
+  const options = { dimensions: frame, perspectiveZoom, showGround: false, strictEvidence: true };
   const { image: candidate, measuredBounds } = stage.kind === "G1"
     ? await renderWorkflowModel(view, options, () => buildWorkflowLowModel(stage.layout, stage.measuredGuideIds), signal)
     : { image: await renderWorkflowView(view, isolateWorkflowSubtree(stage.scene, stage.subtreeGuideId, stage.candidate),

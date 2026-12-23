@@ -4,7 +4,9 @@ import type { PartOwnershipRecord, WorkflowFront, WorkflowSize } from "../../cor
 import type { BlockPreviewResource } from "../../mod-resources/src/models.ts";
 import { buildPositionKey as key, compareBuildPositions as compare, buildAxes, containsBuildPosition, wholeBuild } from "./buildInspection.ts";
 import { fits, maxStep, playerHeight, playerRadius, type CollisionQuery } from "./buildCollision.ts";
-import { bottomStair, workflowDoor, workflowShape, type WorkflowShape } from "./workflowGeometryShapes.ts";
+import { bottomStair, workflowDoor } from "./workflowGeometryShapes.ts";
+import { vanillaFamily, woodenDoor, type Family } from "./blockGeometry.ts";
+import { inspectionShape, type InspectionShape } from "./inspectionShape.ts";
 import { mapPosition } from "../../core/src/workflowGeometry.ts";
 import { findBoxCell } from "./workflowBoxCells.ts";
 
@@ -70,18 +72,33 @@ export class WorkflowGeometryBudget {
   }
 }
 
-export type WorkflowVoxel = { position: Position; shape: WorkflowShape; state: string; partId?: string; guideId?: string };
+export type WorkflowVoxel = { position: Position; shape: InspectionShape; state: string; partId?: string; guideId?: string };
 type CollisionMode = "actual" | "walk" | "named" | "possible";
+type Obstruction = { position: Position; bottom: number };
 export type WorkflowRay = { hit?: { position: Position; distance: number }; glass: number };
 const solidCell = { min: point(0, 0, 0), max: point(1, 1, 1) };
 const air = /^(?:minecraft:)?(?:air|cave_air|void_air)$/;
 const footprintAxes = ["x", "z"] as const;
+const nonSupportingFamilies: ReadonlySet<Family> = new Set(["fence", "gate", "wall", "door", "pane", "bars"]);
 const integerCell = (p: Position) => buildAxes.every(axis => Number.isInteger(p[axis]));
 const within = (value: number, min: number, max: number) => value >= min && value <= max;
 function overlapsLocalBox(low: Position, high: Position, position: Position, box: PartBox,
   dimensions: readonly (keyof Position)[] = buildAxes): boolean {
   return dimensions.every(axis => low[axis] < position[axis] + box.max[axis] - epsilon &&
     high[axis] > position[axis] + box.min[axis] + epsilon);
+}
+
+/** The lift at the lower foot, followed by the horizontal sweep at the higher foot. */
+export function stepVolumes(from: Position, to: Position): readonly PartBox[] | undefined {
+  if (Math.abs(to.y - from.y) > maxStep + epsilon) return undefined;
+  const height = Math.max(from.y, to.y);
+  const low = from.y < to.y ? from : to;
+  const r = playerRadius, top = height + playerHeight;
+  const volumes: PartBox[] = [];
+  if (height > low.y) volumes.push({ min: point(low.x - r, low.y, low.z - r), max: point(low.x + r, top, low.z + r) });
+  volumes.push({ min: point(Math.min(from.x, to.x) - r, height, Math.min(from.z, to.z) - r),
+    max: point(Math.max(from.x, to.x) + r, top, Math.max(from.z, to.z) + r) });
+  return volumes;
 }
 const doorHalves = new Map([["lower", "upper"], ["upper", "lower"]]);
 export function doorCounterpartY({ position, shape }: WorkflowVoxel): number {
@@ -99,8 +116,6 @@ export function pairedDoor(voxel: WorkflowVoxel, mate?: WorkflowVoxel) {
     && ["facing", "open", "hinge"].every(name => (a[name] ?? "") === (b[name] ?? ""));
 }
 
-const openable = (voxel: WorkflowVoxel) => workflowDoor(voxel.shape.id) && !voxel.shape.id.endsWith(":iron_door");
-
 export class WorkflowGeometry {
   readonly bounds: PartBox;
   readonly occupiedBounds: PartBox | undefined;
@@ -112,8 +127,9 @@ export class WorkflowGeometry {
   private readonly previews?: ReadonlyMap<string, BlockPreviewResource>;
   private readonly cells = new Map<string | number, WorkflowVoxel>();
   private readonly indexSize?: WorkflowSize;
-  private readonly shapes = new Map<string, WorkflowShape>();
-  private tallShapes = false;
+  private readonly shapes = new Map<string, InspectionShape>();
+  private tallCollisionShapes = false;
+  private tallStructureShapes = false;
   hasApproximateShapes = false;
   private readObserver?: (id: string, voxel: WorkflowVoxel | undefined) => void;
 
@@ -156,13 +172,14 @@ export class WorkflowGeometry {
   }
 
   /** Returns the cached shape for a state within this geometry snapshot. */
-  shape(state: string): WorkflowShape {
+  shape(state: string): InspectionShape {
     let shape = this.shapes.get(state);
     if (!shape) {
-      shape = workflowShape(state, this.previews, this.dataVersion);
+      shape = inspectionShape(state, this.previews, this.dataVersion);
       this.shapes.set(state, shape);
-      this.hasApproximateShapes ||= !!shape.approximation;
-      this.tallShapes ||= shape.height > 1;
+      this.hasApproximateShapes ||= !!shape.collision.approximation;
+      this.tallCollisionShapes ||= shape.collision.height > 1;
+      this.tallStructureShapes ||= shape.boxes.some(box => box.max.y > 1);
     }
     return shape;
   }
@@ -183,7 +200,7 @@ export class WorkflowGeometry {
     return voxel;
   }
 
-  get hasTallShapes() { return this.tallShapes; }
+  get hasTallShapes() { return this.tallCollisionShapes || this.tallStructureShapes; }
 
   /** Record the cells actually consulted by a local rule, including empty collision and sight probes. */
   observeReads<T>(observe: (id: string, voxel?: WorkflowVoxel) => void, work: () => T): T {
@@ -199,21 +216,21 @@ export class WorkflowGeometry {
     return this.voxel({ x, y, z });
   }
 
-  private boxes(voxel: WorkflowVoxel, mode: CollisionMode): readonly PartBox[] {
-    if (voxel.shape.passable) return [];
+  private collisionBoxes(voxel: WorkflowVoxel, mode: CollisionMode): readonly PartBox[] {
+    const { id, properties, collision } = voxel.shape;
+    if (mode === "actual" || !workflowDoor(id) || vanillaFamily(id) !== "door") return collision.boxes;
     const strict = mode === "named" || mode === "possible";
-    if (strict && workflowDoor(voxel.shape.id)) {
+    if (strict) {
       const { x, z } = voxel.position;
       const mate = this.voxelAt(x, doorCounterpartY(voxel), z);
       if (!pairedDoor(voxel, mate)) return [solidCell];
     }
-    let shape = voxel.shape;
-    if (mode !== "actual" && openable(voxel) && voxel.shape.properties.open !== "true") {
-      const { id, properties } = voxel.shape;
+    if (!collision.approximation && properties.open !== "true" && woodenDoor(id)) {
       const p = { ...properties, open: "true" };
-      shape = this.shape(`${id}[${Object.entries(p).map(([name, value]) => `${name}=${value}`).join(",")}]`);
+      const opened = `${id}[${Object.entries(p).map(([name, value]) => `${name}=${value}`).join(",")}]`;
+      return this.shape(opened).collision.boxes;
     }
-    return strict ? shape.walkBoxes : shape.boxes;
+    return collision.boxes;
   }
 
   /** All collision probes share cell ordering, clipping, read tracking and visit accounting. */
@@ -229,19 +246,28 @@ export class WorkflowGeometry {
   }
 
   /** Returns the first intersected occupied cell and the overlap's lowest height, in scan order. */
-  obstruction(min: Position, max: Position, mode: CollisionMode = "actual", ignored?: ReadonlySet<string>):
-    { position: Position; bottom: number } | undefined {
-    return this.findOccupiedCell(min, max, Number(this.tallShapes), voxel => {
-      if (ignored?.has(key(voxel.position)) || mode === "possible" && voxel.shape.approximation) return;
-      const { position } = voxel;
-      let bottom = Infinity;
-      for (const box of this.boxes(voxel, mode)) {
-        if (overlapsLocalBox(min, max, position, box)) {
-          bottom = Math.min(bottom, position.y + box.min.y);
-        }
-      }
-      if (bottom !== Infinity) return { position, bottom };
+  obstruction(min: Position, max: Position, mode: CollisionMode = "actual", ignored?: ReadonlySet<string>): Obstruction | undefined {
+    return this.findOccupiedCell(min, max, Number(this.tallCollisionShapes), voxel =>
+      ignored?.has(key(voxel.position)) ? undefined : this.obstructionInVoxel(voxel, min, max, mode));
+  }
+
+  /** Visits each intersected voxel once in the same order as a first-hit query. */
+  forEachObstruction(min: Position, max: Position, mode: CollisionMode, visit: (hit: Obstruction) => void): void {
+    this.findOccupiedCell(min, max, Number(this.tallCollisionShapes), voxel => {
+      const hit = this.obstructionInVoxel(voxel, min, max, mode);
+      if (hit) visit(hit);
+      return undefined;
     });
+  }
+
+  private obstructionInVoxel(voxel: WorkflowVoxel, min: Position, max: Position, mode: CollisionMode): Obstruction | undefined {
+    if (mode === "possible" && voxel.shape.collision.approximation) return undefined;
+    const { position } = voxel;
+    let bottom = Infinity;
+    for (const box of this.collisionBoxes(voxel, mode)) {
+      if (overlapsLocalBox(min, max, position, box)) bottom = Math.min(bottom, position.y + box.min.y);
+    }
+    if (bottom !== Infinity) return { position, bottom };
   }
 
   /** Returns the collision predicate used by the Studio's character tests. */
@@ -269,13 +295,13 @@ export class WorkflowGeometry {
     const heights = new Set<number>();
     const low = point(x - playerRadius, minY, z - playerRadius), high = point(x + playerRadius, maxY, z + playerRadius);
     this.findOccupiedCell(low, high, 2, voxel => {
-      const { position } = voxel, { y } = position;
-      if (/(?:_fence|_wall|_door|_pane|iron_bars)$/.test(voxel.shape.id)) return;
+      const { position, shape: { id, collision } } = voxel, { y } = position;
+      if (!collision.approximation && nonSupportingFamilies.has(vanillaFamily(id))) return;
       // Uncertain support is confined to the possible frontier.
-      if (mode === "possible" && voxel.shape.approximation) {
+      if (mode === "possible" && collision.approximation && collision.boxes.length > 0) {
         for (const height of [y + 0.5, y + 1]) if (within(height, minY, maxY)) heights.add(height);
       }
-      for (const box of this.boxes(voxel, mode)) {
+      for (const box of this.collisionBoxes(voxel, mode)) {
         const top = y + box.max.y;
         if (within(top, minY - epsilon, maxY + epsilon) &&
           overlapsLocalBox(low, high, position, box, footprintAxes)) heights.add(top);
@@ -299,22 +325,16 @@ export class WorkflowGeometry {
 
   /** Returns whether the full player's swept body can make a cardinal move with one normal step up or down. */
   canStep(from: Position, to: Position, mode: CollisionMode = "walk"): boolean {
-    if (Math.abs(to.y - from.y) > maxStep + epsilon) return false;
-    const height = Math.max(from.y, to.y);
-    const low = from.y < to.y ? from : to;
-    const collides = this.collision(mode);
-    const r = playerRadius, h = playerHeight;
-    if (height > low.y && collides(point(low.x - r, low.y, low.z - r), point(low.x + r, height + h, low.z + r))) return false;
-    return !collides(point(Math.min(from.x, to.x) - r, height, Math.min(from.z, to.z) - r),
-      point(Math.max(from.x, to.x) + r, height + h, Math.max(from.z, to.z) + r));
+    const volumes = stepVolumes(from, to);
+    return volumes !== undefined && volumes.every(({ min, max }) => !this.obstruction(min, max, mode));
   }
 
   /** Includes supporting surfaces and head clearance along this edge only. */
   approximateStep(from: Position, to: Position) {
     const low = point(Math.min(from.x, to.x) - playerRadius, Math.min(from.y, to.y) - epsilon, Math.min(from.z, to.z) - playerRadius);
     const high = point(Math.max(from.x, to.x) + playerRadius, Math.max(from.y, to.y) + playerHeight, Math.max(from.z, to.z) + playerRadius);
-    return this.findOccupiedCell(low, high, Number(this.tallShapes), ({ shape, position }) => {
-      if (shape.approximation && position.y + Math.max(1, shape.height) >= low.y) return true;
+    return this.findOccupiedCell(low, high, Number(this.tallCollisionShapes), ({ shape: { collision }, position }) => {
+      if (collision.approximation && position.y + Math.max(1, collision.height) >= low.y) return true;
     }) === true;
   }
 
@@ -333,11 +353,11 @@ export class WorkflowGeometry {
       this.budget.visit();
       const exit = Math.min(after.x, after.y, after.z, maxDistance);
       let hit: WorkflowRay["hit"];
-      for (let below = 0; below <= Number(this.tallShapes); below++) {
+      for (let below = 0; below <= Number(this.tallStructureShapes); below++) {
         const voxel = this.voxelAt(cell.x, cell.y - below, cell.z);
-        if (!voxel) continue;
+        if (!voxel || voxel.shape.passable) continue;
         const { position } = voxel;
-        for (const box of this.boxes(voxel, "actual")) {
+        for (const box of voxel.shape.boxes) {
           const at = rayInterval(origin, direction, add(position, box.min), add(position, box.max), distance, exit);
           if (at === undefined) continue;
           if (voxel.shape.glass) {

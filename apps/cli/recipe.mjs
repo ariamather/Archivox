@@ -1,13 +1,13 @@
-import { hash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { maxPlotAxis, maxPlotCells } from "../../packages/agent-tools/src/build-limits.ts";
 import { SceneHistory } from "../../packages/core/src/index.ts";
+import { exportWorkflowState } from "../../packages/core/src/historySteps.ts";
 import { createWorkflowPlot, validateMacroSpatialSpec } from "../../packages/core/src/workflowPlanning.ts";
 import { inspectionLevels, inspectionRules, validateWorkflowDelivery } from "../../packages/core/src/workflow.ts";
 import { choice, integer, list, object } from "../../packages/core/src/workflowGeometry.ts";
-import { decodeProjectFile } from "../../packages/project-file/src/index.ts";
 import { bindWorkflowPalette } from "@voxel/workflow-kernel/workflowPalette";
+import { projectDetails, requireWritableProject, withNodeProject } from "./project-v6.mjs";
 import { readWorkflowStage } from "./workflow-stages.mjs";
 export { loadResources } from "./resources.mjs";
 export { buildProjectBounds as plotBounds } from "../../packages/agent-tools/src/build-edit.ts";
@@ -81,18 +81,23 @@ export async function loadRecipe(inputs, options, catalog) {
     if (typeof raw.baseProject !== "string" || !raw.baseProject) {
       throw new Error("imported_fitout requires a baseProject .voxelproj file");
     }
-    const bytes = await readFile(resolve(base, raw.baseProject));
-    imported = { project: decodeProjectFile(bytes), marker: "macro:" + hash("sha256", bytes) };
+    const path = resolve(base, raw.baseProject);
+    imported = await withNodeProject(path, { signal: options.signal }, (opened, _, receipt) => {
+      requireWritableProject(opened);
+      const { size } = projectDetails(opened);
+      const sourceScene = opened.version === 6 ? exportWorkflowState(opened.history.current.workflow)
+        : SceneHistory.fromSnapshot(opened.project.snapshot).workflowState();
+      return { path, size, macro: sourceScene.macro, marker: "macro:" + receipt.sha256 };
+    });
   } else if (raw.baseProject !== undefined) {
     throw new Error("baseProject requires recipe.template imported_fitout");
   }
-  const size = readSize(options.size ?? raw.size ?? raw.plot ?? imported?.project.size);
-  if (imported && Object.keys(size).some(axis => size[axis] !== imported.project.size[axis])) {
+  const size = readSize(options.size ?? raw.size ?? raw.plot ?? imported?.size);
+  if (imported && Object.keys(size).some(axis => size[axis] !== imported.size[axis])) {
     throw new Error("Recipe size must match the imported project");
   }
   const delivery = readDelivery(raw.delivery, size);
-  const importedScene = imported && SceneHistory.fromSnapshot(imported.project.snapshot).workflowState();
-  const macroInput = raw.macro === undefined ? importedScene?.macro : raw.macro;
+  const macroInput = raw.macro === undefined ? imported?.macro : raw.macro;
   const macro = macroInput?.guides !== undefined ? validateMacroSpatialSpec(macroInput, size)
     : createWorkflowPlot(size, macroInput ?? undefined);
   const autoConnect = optionalBoolean(raw.autoConnect, "autoConnect", false);

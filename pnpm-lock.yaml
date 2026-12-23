@@ -20,18 +20,60 @@ importers:
 
   apps/cli:
     dependencies:
+      '@voxel-studio/schematic':
+        specifier: workspace:*
+        version: link:../../packages/schematic
+      '@voxel/agent-tools':
+        specifier: workspace:*
+        version: link:../../packages/agent-tools
+      '@voxel/core':
+        specifier: workspace:*
+        version: link:../../packages/core
+      '@voxel/masterplan':
+        specifier: workspace:*
+        version: link:../../packages/masterplan
+      '@voxel/mod-resources':
+        specifier: workspace:*
+        version: link:../../packages/mod-resources
+      '@voxel/project-file':
+        specifier: workspace:*
+        version: link:../../packages/project-file
       '@voxel/workflow-kernel':
         specifier: workspace:*
         version: link:../../packages/workflow-kernel
+      '@voxel/world-save':
+        specifier: workspace:*
+        version: link:../../packages/world-save
 
   apps/studio:
     dependencies:
       '@jitl/quickjs-wasmfile-release-sync':
         specifier: 0.32.0
         version: 0.32.0
+      '@voxel-studio/schematic':
+        specifier: workspace:*
+        version: link:../../packages/schematic
+      '@voxel/agent-tools':
+        specifier: workspace:*
+        version: link:../../packages/agent-tools
+      '@voxel/core':
+        specifier: workspace:*
+        version: link:../../packages/core
+      '@voxel/masterplan':
+        specifier: workspace:*
+        version: link:../../packages/masterplan
+      '@voxel/mod-resources':
+        specifier: workspace:*
+        version: link:../../packages/mod-resources
+      '@voxel/project-file':
+        specifier: workspace:*
+        version: link:../../packages/project-file
       '@voxel/workflow-kernel':
         specifier: workspace:*
         version: link:../../packages/workflow-kernel
+      '@voxel/world-save':
+        specifier: workspace:*
+        version: link:../../packages/world-save
       mediabunny:
         specifier: 1.66.4
         version: 1.66.4
@@ -61,6 +103,38 @@ importers:
         specifier: ^7.0.0
         version: 7.3.8
 
+  packages/agent-tools:
+    dependencies:
+      '@voxel-studio/schematic':
+        specifier: workspace:*
+        version: link:../schematic
+      '@voxel/core':
+        specifier: workspace:*
+        version: link:../core
+      '@voxel/masterplan':
+        specifier: workspace:*
+        version: link:../masterplan
+      '@voxel/mod-resources':
+        specifier: workspace:*
+        version: link:../mod-resources
+      '@voxel/world-save':
+        specifier: workspace:*
+        version: link:../world-save
+
+  packages/core: {}
+
+  packages/masterplan:
+    dependencies:
+      '@voxel-studio/schematic':
+        specifier: workspace:*
+        version: link:../schematic
+      '@voxel/core':
+        specifier: workspace:*
+        version: link:../core
+      '@voxel/project-file':
+        specifier: workspace:*
+        version: link:../project-file
+
   packages/mod-resources:
     dependencies:
       fflate:
@@ -72,12 +146,21 @@ importers:
       '@noble/hashes':
         specifier: 2.0.1
         version: 2.0.1
+      '@voxel-studio/schematic':
+        specifier: workspace:*
+        version: link:../schematic
+      '@voxel/core':
+        specifier: workspace:*
+        version: link:../core
       fflate:
         specifier: 0.8.2
         version: 0.8.2
 
   packages/schematic:
     dependencies:
+      '@voxel/core':
+        specifier: workspace:*
+        version: link:../core
       fflate:
         specifier: 0.8.2
         version: 0.8.2
@@ -93,12 +176,40 @@ importers:
       '@jitl/quickjs-wasmfile-release-sync':
         specifier: 0.32.0
         version: 0.32.0
+      '@voxel-studio/schematic':
+        specifier: workspace:*
+        version: link:../schematic
+      '@voxel/agent-tools':
+        specifier: workspace:*
+        version: link:../agent-tools
+      '@voxel/core':
+        specifier: workspace:*
+        version: link:../core
+      '@voxel/mod-resources':
+        specifier: workspace:*
+        version: link:../mod-resources
       quickjs-emscripten-core:
         specifier: 0.32.0
         version: 0.32.0
 
+
   packages/world-save:
     dependencies:
+      '@voxel-studio/schematic':
+        specifier: workspace:*
+        version: link:../schematic
+      '@voxel/core':
+        specifier: workspace:*
+        version: link:../core
+      '@voxel/masterplan':
+        specifier: workspace:*
+        version: link:../masterplan
+      '@voxel/mod-resources':
+        specifier: workspace:*
+        version: link:../mod-resources
+      '@voxel/project-file':
+        specifier: workspace:*
+        version: link:../project-file
       fflate:
         specifier: 0.8.2
         version: 0.8.2

@@ -3,6 +3,7 @@ import { integerInRange } from "../../../../../packages/core/src/workflowNumbers
 import { buildPublishHost, inboxToolError, unreadRequestExcerpt, waitForInboxInput, type InboxTool } from "../../agentInbox";
 import { inboxImageResult, prepareInboxPhotos } from "../../agentInboxMedia";
 import { acknowledgeInboxRequests, appendInboxCard, completeInboxRequests, finishInbox, type InboxCard, type InboxState } from "../../agentInboxStorage";
+import type { AgentEffectScope } from "../../agentOperations.ts";
 import { agentRequestUpdates, announceAgentUpdate } from "../../agentNotes";
 import { buildSelectionBounds, displayedBuildRequests, readBuildContextTool } from "../../buildContext";
 import { addBuildRequest, captureBuildRequest, readBuildRequest, readBuildRequestPhotos, readBuildRequests,
@@ -16,6 +17,7 @@ import { matchesBuildGuards } from "./guards";
 type Inbox = Pick<ReturnType<typeof useAgentInbox>, "read" | "publish" | "refresh" | "seen">;
 type Scope = Pick<ReturnType<typeof useAgentScope>, "advance" | "subscribe">;
 type InboxCommand = { build: AgentBuildBinding; inbox: Inbox; scope: Scope; signal?: AbortSignal };
+type InboxWriteCommand = InboxCommand & { writer: AgentEffectScope; verifyWrite: () => void };
 const changed = () => inboxToolError("project_changed", "The paired project changed.");
 
 async function refreshRequests({ build, inbox }: Pick<InboxCommand, "build" | "inbox">, projectId: string) {
@@ -115,14 +117,14 @@ function validRequestIds(ids: unknown): ids is string[] {
     new Set(ids).size === ids.length;
 }
 
-async function completeRequests(command: InboxCommand, context: ConfirmedBuildContext, args: Record<string, unknown>) {
+async function completeRequests(command: InboxWriteCommand, context: ConfirmedBuildContext, args: Record<string, unknown>) {
   const { build, inbox } = command;
   if (context.finished) return inboxToolError("collaboration_finished", "Wait for a new user request before completing work.");
   if (!matchesBuildGuards(args, context)) return inboxToolError("stale_context", "Read fresh state and context before completing requests.");
   const { ids } = args;
   if (!validRequestIds(ids)) return inboxToolError("invalid_requests", "Provide 1–16 distinct request IDs.");
   const prior = inbox.read().inbox;
-  const completed = await completeInboxRequests(context.projectId, ids, prior?.version ?? 0);
+  const completed = await completeInboxRequests(context.projectId, ids, prior?.version ?? 0, command.verifyWrite);
   if (build.isCurrent() && prior) updateSettledRequests(command, completed, { ...prior, version: prior.version + 1, live: true });
   await refreshRequests(command, context.projectId);
   command.signal?.throwIfAborted();
@@ -130,17 +132,17 @@ async function completeRequests(command: InboxCommand, context: ConfirmedBuildCo
   return latest ? readBuildContextTool("scene_state", {}, latest) : changed();
 }
 
-async function postCard(command: InboxCommand, projectId: string, card: InboxCard) {
+async function postCard(command: InboxWriteCommand, projectId: string, card: InboxCard) {
   command.signal?.throwIfAborted();
   if (!command.build.isCurrent()) return changed();
-  const shown = await appendInboxCard(projectId, card);
+  const shown = await appendInboxCard(projectId, card, command.verifyWrite);
   if (shown) await refreshRequests(command, projectId);
   command.signal?.throwIfAborted();
   if (!command.build.isCurrent()) return changed();
   return shown ? { shown } : { shown, reason: "already_offered" };
 }
 
-function postUpdate(command: InboxCommand, projectId: string, args: Record<string, unknown>) {
+function postUpdate(command: InboxWriteCommand, projectId: string, args: Record<string, unknown>) {
   const text = args.text;
   const next = args.next ?? [];
   if (typeof text !== "string" || !text.trim() || text.length > 600 || !Array.isArray(next) ||
@@ -150,7 +152,7 @@ function postUpdate(command: InboxCommand, projectId: string, args: Record<strin
   return postCard(command, projectId, { kind: "update", id: crypto.randomUUID(), created: Date.now(), text, next });
 }
 
-async function suggestPublish(command: InboxCommand, context: ConfirmedBuildContext, args: Record<string, unknown>) {
+async function suggestPublish(command: InboxWriteCommand, context: ConfirmedBuildContext, args: Record<string, unknown>) {
   if (context.query.blockCount < 30) return inboxToolError("build_too_small", "The gallery takes builds of at least 30 blocks.");
   const host = buildPublishHost();
   if (!host) return { shown: false, reason: "gallery_unavailable" };
@@ -158,7 +160,7 @@ async function suggestPublish(command: InboxCommand, context: ConfirmedBuildCont
   command.signal?.throwIfAborted();
   if (!command.build.isCurrent()) return changed();
   if (!signedIn) return { shown: false, reason: "not_signed_in" };
-  if (command.build.readEdit().generation !== context.revision) {
+  if (command.writer.readBuild().revision !== context.revision) {
     return inboxToolError("stale_revision", "The build changed. Check it again before suggesting publication.");
   }
   const name = typeof args.name === "string" ? args.name.trim() : context.title.slice(0, 80);
@@ -170,15 +172,22 @@ async function suggestPublish(command: InboxCommand, context: ConfirmedBuildCont
     revision: context.revision });
 }
 
-export async function runInboxCommand(command: InboxCommand, name: InboxTool, args: Record<string, unknown>): Promise<unknown> {
-  const context = command.build.readBuild();
+export async function runInboxCommand(command: InboxCommand, name: InboxTool, args: Record<string, unknown>, writer?: AgentEffectScope): Promise<unknown> {
+  const context = writer ? writer.readBuild() : command.build.readBuild();
   command.signal?.throwIfAborted();
+  if (name === "inbox.wait") return waitForInput(command, args);
+  if (name === "inbox.images") return viewRequestImages(command, context.projectId, args.requestId);
+  if (!writer) throw new Error("The inbox effect requires the original held project writer.");
+  const write = { ...command, writer, verifyWrite() {
+    const live = writer.readBuild();
+    if (!matchesBuildGuards(args, live) || args.expectedSelectionRevision !== undefined && args.expectedSelectionRevision !== live.selectionRevision) {
+      throw new Error("协作上下文已更改，请重新读取。");
+    }
+  } };
   switch (name) {
-    case "inbox.wait": return waitForInput(command, args);
-    case "inbox.images": return viewRequestImages(command, context.projectId, args.requestId);
-    case "inbox.complete": return completeRequests(command, context, args);
-    case "inbox.post": return postUpdate(command, context.projectId, args);
-    case "inbox.suggest_publish": return suggestPublish(command, context, args);
+    case "inbox.complete": return completeRequests(write, context, args);
+    case "inbox.post": return postUpdate(write, context.projectId, args);
+    case "inbox.suggest_publish": return suggestPublish(write, context, args);
   }
 }
 

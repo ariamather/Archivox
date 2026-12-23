@@ -64,11 +64,13 @@ export function Plan({ size, layer, query, filter, current, previous, ghost, gri
   const { ref, w, h, scale } = useCanvas();
   const [palette, setPalette] = useState<PlanPalette>();
   const paint = observePalette && palette ? palette : buildingPlanColors;
-  const [camera, setCamera] = useState({ zoom: 1, dx: 0, dy: 0 });
+  const [camera, setCamera] = useState(() => ({
+    zoom: size.width === 100 && size.length === 100 && size.height === 100 && query?.blockCount === 0 ? 5 : 1, dx: 0, dy: 0,
+  }));
   const [dragArea, setDragArea] = useState<Area | null>(null);
   const drag = useRef<{ cell: Cell } | { px: number; py: number; dx: number; dy: number } | null>(null);
   const lastHover = useRef<Cell | null>(null);
-  const tile = Math.max(4, Math.min(120, Math.min(38, (w - 56) / size.width, (h - 56) / size.length) * camera.zoom));
+  const tile = Math.max(0.25, Math.min(120, Math.min(38, (w - 56) / size.width, (h - 56) / size.length) * camera.zoom));
   const left = (w - size.width * tile) / 2 + camera.dx;
   const top = (h - size.length * tile) / 2 + camera.dy;
   const startX = Math.max(0, Math.floor(-left / tile));
@@ -85,12 +87,14 @@ export function Plan({ size, layer, query, filter, current, previous, ghost, gri
       const add = (block: SceneBlock) => {
         if (!filter || isBlockVisibleInFilter(block, filter)) cells.set(block.x + block.z * size.width, block);
       };
-      if (count) query!.forEachInLayer(y, add);
+      if (count && startX <= endX && startZ <= endZ) {
+        query!.forEachInBounds({ minX: startX, maxX: endX, minY: y, maxY: y, minZ: startZ, maxZ: endZ }, add);
+      }
       else blocks?.forEach(add);
       return cells;
     };
     return { current: map(layer, current), previous: ghost ? map(layer - 1, previous) : undefined };
-  }, [size.width, query, filter, layer, current, previous, ghost, visibleCells]);
+  }, [size.width, query, filter, layer, current, previous, ghost, visibleCells, startX, endX, startZ, endZ]);
 
   useLayoutEffect(() => { lastHover.current = null; }, [layer]);
 
@@ -196,7 +200,12 @@ export function Plan({ size, layer, query, filter, current, previous, ghost, gri
 
   return <div className="plan">
     <canvas ref={ref} className={`plan-canvas tool-${tool}`} data-testid={canvasTestId} tabIndex={0}
-      aria-label={label ?? `Y=${layer} 方块平面，可通过检查面板输入坐标操作`} onKeyDown={onCanvasKeyDown}
+      aria-label={label ?? `Y=${layer} 方块平面，可通过检查面板输入坐标操作`} onKeyDown={event => {
+        if (event.key === "Home" && !event.ctrlKey && !event.metaKey) {
+          event.preventDefault();
+          setCamera({ zoom: 1, dx: 0, dy: 0 });
+        } else onCanvasKeyDown?.(event);
+      }}
       onPointerDown={(event) => {
         if (disabled) {
           if (onBlockedEdit && event.isTrusted && event.isPrimary && event.button === 0 && !drag.current &&

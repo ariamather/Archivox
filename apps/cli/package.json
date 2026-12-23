@@ -1,9 +1,18 @@
 {
   "name": "@voxel/cli",
-  "version": "2.0.2",
+  "version": "2.1.0",
   "private": true,
   "type": "module",
   "bin": { "voxel": "./voxel.mjs" },
-  "dependencies": { "@voxel/workflow-kernel": "workspace:*" },
+  "dependencies": {
+    "@voxel-studio/schematic": "workspace:*",
+    "@voxel/agent-tools": "workspace:*",
+    "@voxel/core": "workspace:*",
+    "@voxel/masterplan": "workspace:*",
+    "@voxel/mod-resources": "workspace:*",
+    "@voxel/project-file": "workspace:*",
+    "@voxel/workflow-kernel": "workspace:*",
+    "@voxel/world-save": "workspace:*"
+  },
   "engines": { "node": ">=24" }
 }

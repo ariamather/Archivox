@@ -2,7 +2,7 @@ import { finiteInRange, integerInRange } from "./workflowNumbers.ts";
 import { boxCorners, boxSpan, isWorkflowObject, mapPosition, samePosition, workflowExtents } from "../../core/src/workflowGeometry.ts";
 import type { PartBox, Position } from "../../core/src/parts.ts";
 import { horizontalOffsets, isHorizontalDirection, rotateBlockState, type QuarterTurn } from "../../mod-resources/src/state-rotation.ts";
-import { AIR, blockState, stateParts } from "../../schematic/src/exchange-common.ts";
+import { AIR, blockState, stateParts } from "@voxel-studio/schematic/nbt";
 import type { createWorkflowOwnership } from "./agentProgramsOwnership.ts";
 import { buildAxes, buildPositionKey, buildVolume, containsBuildPosition } from "./buildInspection.ts";
 import { findBoxCell, forEachBoxCell } from "./workflowBoxCells.ts";

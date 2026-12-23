@@ -10,8 +10,8 @@ import type { Size } from "./scene.ts";
 
 type Example = { blocks: number; bounds: PartBox; position: Position };
 type SeedPage = { coords: ScenePageCoords; words: Map<number, number> };
-const cellLimit = 250_000;
-const workLimit = 2_100_000;
+const pageLimits = { cellLimit: 500_000, workLimit: 4_200_000 };
+const fallbackLimits = { cellLimit: 250_000, workLimit: 2_100_000 };
 const exampleLimit = 8;
 const compareExamples = (a: Example, b: Example) => b.blocks - a.blocks || compareBuildPositions(a.position, b.position);
 const unknown = () => ({ status: "unknown", complete: false, count: null, blocks: null, examples: [], truncated: true } as const);
@@ -68,20 +68,25 @@ export class AgentSceneFloating {
   private readonly seedPages = new FloatingSeeds();
   private readonly index?: Map<string, string>;
   private readonly scene: ReadGeometry & { size: Size };
-  private cells = 0;
+  private readonly paged: boolean;
+  private readonly limits: typeof pageLimits;
+  private seedCount = 0;
 
   constructor(scene: ReadGeometry & { size: Size }) {
     this.scene = scene;
+    this.paged = typeof scene.query?.pageAt === "function";
+    this.limits = this.paged ? pageLimits : fallbackLimits;
     if (!scene.query) this.index = new Map();
   }
 
   add(block: SceneBlock): void {
+    const { cellLimit } = this.limits;
     const { x, y, z } = block;
-    if (this.cells > cellLimit || !insideBuildGrid(this.scene.size, x, y, z) ||
+    if (this.seedCount > cellLimit || !insideBuildGrid(this.scene.size, x, y, z) ||
         !Number.isSafeInteger(x) || !Number.isSafeInteger(y) || !Number.isSafeInteger(z)) return;
-    if (this.seedPages.add(block)) this.cells++;
+    if (this.seedPages.add(block)) this.seedCount++;
     this.index?.set(buildPositionKey(block), block.state);
-    if (this.cells > cellLimit) {
+    if (this.seedCount > cellLimit) {
       this.seedPages.clear();
       this.index?.clear();
     }
@@ -97,10 +102,18 @@ export class AgentSceneFloating {
     return page?.stateForId(page.stateIdAt(scenePageLocalIndex(x, y, z)));
   }
 
-  report() {
-    if (this.cells > cellLimit) return unknown();
+  report(cells: number) {
+    const { cellLimit, workLimit } = this.limits;
+    if (this.seedCount > cellLimit) {
+      return { ...unknown(), reason: "cell_limit", cells, actual: cells, limit: cellLimit,
+        ...(this.paged ? {} : { uniqueAtLeast: cellLimit + 1 }),
+        hint: this.paged
+          ? "Cell budget exceeded. Review workflow coverage and inspect supports for this candidate."
+          : "Actual counts non-air census rows, including repeats or out-of-bounds rows. Review workflow coverage and inspect supports.",
+      } as const;
+    }
     // A coordinate admitted by the census, a dequeue, or a state probe each costs one unit.
-    let work = this.cells, count = 0, blocks = 0;
+    let work = this.seedCount, count = 0, blocks = 0;
     const examples: Example[] = [];
     const states = new Map<string, ReturnType<typeof readFloatingState>>();
     const visit = () => { if (++work > workLimit) throw new FloatingWorkLimit(); };
@@ -136,7 +149,9 @@ export class AgentSceneFloating {
         },
       });
     } catch (error) {
-      if (error instanceof FloatingWorkLimit) return unknown();
+      if (error instanceof FloatingWorkLimit) return { ...unknown(), reason: "work_limit", cells, actual: work, limit: workLimit,
+        hint: "Probe budget exhausted. Check support continuity and review the floating rule for this candidate.",
+      } as const;
       throw error;
     }
     return { status: "checked", complete: true, count, blocks, examples, truncated: count > examples.length } as const;

@@ -10,6 +10,7 @@ import { inspectBuildScene } from "../../agentSceneReport.ts";
 import { context, matchesBuild, verifyCurrentScope } from "./scope.ts";
 import { readPng } from "../../agentCapture.ts";
 import type { Handler, RouteModel, ToolCall } from "./types.ts";
+import { preflightSceneTool, preflightToolRows, readForTool, readToolMask, sceneToolBudget } from "../../sceneToolRead.ts";
 
 function readSelection(scope: ScopedEditContext, query?: SceneQueryHandle) {
   const { projectId, generation, selectionRevision, selection: range } = scope;
@@ -22,8 +23,12 @@ function readSelection(scope: ScopedEditContext, query?: SceneQueryHandle) {
       const id = state.split("[", 1)[0];
       counts.set(id, (counts.get(id) ?? 0) + 1);
     };
-    if (query) query.forEachInBounds(clipBoundsFromBox(range), inspect);
-    else scope.scene.blocks().forEach(inspect);
+    const budget = sceneToolBudget("scene_selection", { entities: false });
+    const blocks = query
+      ? scope.selectionMask ? readToolMask(query, range, scope.selectionMask, budget) : readForTool(query, clipBoundsFromBox(range), budget)
+      : scope.scene.readBlocks?.(range) ?? scope.scene.blocks();
+    if (!query) preflightToolRows(blocks, budget);
+    blocks.forEach(inspect);
   }
   const materials = [...counts].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
     .slice(0, 64).map(([blockId, count]) => ({ blockId, count }));
@@ -31,10 +36,14 @@ function readSelection(scope: ScopedEditContext, query?: SceneQueryHandle) {
     blockCount, materials, materialTypes: counts.size };
 }
 
-export function selectionSummary(scope: ScopedEditContext, { buildContext: build }: RouteModel) {
-  return { ...readSelection(scope, matchesBuild(build, scope) ? build.query : undefined), guards: {
+function selectionGuards(scope: ScopedEditContext, build: RouteModel["buildContext"]) {
+  return {
     projectId: scope.projectId, revision: scope.generation, contextRevision: build.contextRevision, selectionRevision: scope.selectionRevision,
-  } };
+  };
+}
+
+export function selectionSummary(scope: ScopedEditContext, { buildContext: build }: RouteModel) {
+  return { ...readSelection(scope, matchesBuild(build, scope) ? build.query : undefined), guards: selectionGuards(scope, build) };
 }
 
 export const readProject: Handler = ({ scope, workspace }) => {
@@ -67,7 +76,7 @@ export const readView: Handler = (route, args) => {
 
 export const readTemplate: Handler = async ({ call, scope, workspace }, args) => ({
   ...await scopedRead(call, scope, readSelectedTemplate(scope, args.position)) as object,
-  guards: selectionSummary(scope, workspace.model).guards,
+  guards: selectionGuards(scope, workspace.model.buildContext),
 });
 
 export function readContext(name: BuildContextReadTool): Handler {
@@ -115,6 +124,7 @@ export const inspectScene: Handler = async (route, args) => {
   const target = await resolveSceneTarget(pin, route.call, inspectTargetArgs(pin, args));
   const report = { projectId: build.projectId, title: build.title, revision: target.binding.revision,
     size: target.size, query: target.scene.query, capacity: target.capacity };
+  preflightSceneTool(report.query, null, sceneToolBudget("scene_inspect", { signal: route.call.signal }));
   return { ...inspectBuildScene(report, target.parts, { ...args, expectedRevision: report.revision }, target.regions, id => {
     const mod = build.blockCatalog?.[id.split("[", 1)[0]];
     return mod?.nameZh ?? mod?.nameEn ?? materialBlockName(id);

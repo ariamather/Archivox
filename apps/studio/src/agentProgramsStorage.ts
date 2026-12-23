@@ -1,20 +1,28 @@
 import { integerInRange } from "../../../packages/core/src/workflowNumbers.ts";
 import { SceneOverlay, type SceneHistory, type PartChange, type SceneBlock, type ScenePart } from "../../../packages/core/src/index.ts";
 import type { PortableRecipe } from "../../../packages/project-file/src/index.ts";
+import { readV6ProjectAssets } from "../../../packages/project-file/src/v6ProjectAssets.ts";
+import type { V6ProjectManifest } from "../../../packages/project-file/src/v6Manifest.ts";
 import { AIR } from "../../../packages/schematic/src/exchange-common.ts";
 import { buildProjectBounds } from "../../../packages/agent-tools/src/build-edit.ts";
 import { normalizeBuildBlockState } from "../../../packages/agent-tools/src/build-operations.ts";
 import { sameWorkflowValue } from "../../../packages/core/src/workflowScene.ts";
+import { freezeHistoryValue } from "../../../packages/core/src/historySteps.ts";
 import type { StrictProgramSource } from "./standaloneProgram.ts";
 import { workflowMaterials } from "@voxel/workflow-kernel/agentProgramsV2Model";
-import type { BuildContext } from "./buildContext.ts";
-import { buildAxes, buildPositionKey, containsBuildPosition } from "@voxel/workflow-kernel/buildInspection";
-import { libraryStorage } from "./libraryStorage.ts";
-import { readProjectProgramState, type PreparedAgentScene } from "./storage.ts";
-import { programPreviewCapacity, type ProjectCapacity } from "./project/capacity.ts";
-import type { ProjectHead } from "./projectPersistenceProtocol.ts";
-import { confirmedProjectHistory, requireGeneration, type ProjectSceneBinding } from "./projectWriteSet.ts";
-import { assertProgramWrite, includeProgramExtent, programLimits, programPartId, programSceneState, splitProgramPath, unionWireBox, validBuildPosition,
+import { withBuildContext, type BuildContext } from "./buildContext.ts";
+import { buildAxes, buildPositionKey } from "@voxel/workflow-kernel/buildInspection";
+import { readProjectAssetProgramState, stageProjectProgramState, readPinnedAttachments } from "./projectStore/assets.ts";
+import type { PreparedAgentScene } from "./projectStore/agentWrites.ts";
+import type { ProjectLiveReader } from "./projectStore/session.ts";
+import { type ProjectLiveScope, checkProjectLiveScope } from "./projectStore/scope.ts";
+import { getProjectStorageOperations } from "./projectStore/binding.ts";
+import { projectSceneCapacity, type ProjectCapacity } from "./project/capacity.ts";
+import { isProjectProgramMarker, type Commit, type ProjectHead } from "./projectStore/records.ts";
+import { planProjectGrowth } from "./projectGrowth.ts";
+import type { Size } from "./scene.ts";
+import { matchesSavedHead, requireGeneration } from "./projectWriteSet.ts";
+import { assertProgramWrite, programLimits, programPartId, programSceneState, programWriteLimit, splitProgramPath, unionWireBox, validBuildPosition,
   type ProgramDelta, type ProgramRegion } from "@voxel/workflow-kernel/agentProgramsModel";
 
 type ProgramRecipe = PortableRecipe["recipe"];
@@ -60,23 +68,21 @@ export type AgentProgramRecord = PortableRecipe | AppliedProgramRecord;
 
 const sourceBudget = 8_000_000;
 const recipeLimit = 1024;
+const pendingPrograms = new WeakMap<PreparedAgentScene, Readonly<{ head: ProjectHead; size: Size; entry: AppliedProgramRecord }>>();
 function recordsByMarker(records: readonly AgentProgramRecord[]) {
   return new Map(records.map(record => [record.marker, record]));
 }
 
-function activeRecipe(history: SceneHistory, records: Map<string, AgentProgramRecord>, position = history.version) {
-  if (!records.size) return null;
-  for (let version = position; version > 0; version--) {
-    const marker = history.entryMeta(version)?.marker;
-    if (marker?.startsWith("program-")) return records.get(marker)?.recipe ?? null;
-  }
-  return null;
-}
-
-export async function readAgentRecipe(context: BuildContext & ProjectSceneBinding) {
-  const head = requireGeneration(await libraryStorage().projectHead(context.projectId), context.revision);
-  const records = await readProjectProgramState(head);
-  const recipe = records.length ? activeRecipe(await confirmedProjectHistory(head, context.projectScene), recordsByMarker(records)) : null;
+export async function readAgentRecipe(context: BuildContext, head: ProjectHead, scope: ProjectLiveScope) {
+  const ops = await getProjectStorageOperations();
+  const saved = requireGeneration(await ops.readHead(context.projectId, scope) ?? undefined, context.revision);
+  if (!matchesSavedHead(saved, head)) throw new Error("The saved program scene changed.");
+  const reader = await ops.openReader(head, scope);
+  let recipe;
+  try {
+    recipe = (await reader.readCurrentRecipe(head.cursor, scope.signal))?.recipe ?? null;
+    checkProjectLiveScope(scope);
+  } finally { await reader.release(); }
   return { projectId: context.projectId, revision: context.revision, recipe,
     note: recipe?.source === "program" ? "This scoped_v2 recipe records the source, options and catalog fingerprint used for construction. Regions are for inspection." :
       recipe?.source === "gmv1" ? "This record describes a GMV1 import." : "Unmarked recipes contain historical source text and regions." };
@@ -96,21 +102,10 @@ function combineRegions(previous: readonly ProgramRegion[], current: readonly Pr
   return [...regions.values()];
 }
 
-function prepareChanges(history: SceneHistory, context: BuildContext, delta: ProgramDelta, scoped: boolean) {
-  const maxWrites = scoped ? programLimits.maxWrites : programLimits.maxUploadCells + programLimits.maxBlocks;
-  if (!integerInRange(delta.writes, delta.changes.length, maxWrites) || delta.changes.length > programLimits.maxChanges) {
-    throw new Error("Invalid construction change count.");
-  }
+function validateRegions(delta: ProgramDelta, size: Size) {
   if (delta.parts.length > programLimits.maxParts) throw new Error("Too many named parts.");
   const knownPaths = new Set<string>();
-  const extent = { x: context.size.width - 1, y: context.size.height - 1, z: context.size.length - 1 };
-  if (delta.extent) {
-    const { x, y, z } = delta.extent;
-    if ([x, y, z].some(value => !integerInRange(value, 0, programLimits.maxPlotAxis - 1))) {
-      throw new Error("Invalid program extent.");
-    }
-    if (!scoped) includeProgramExtent(extent, delta.extent);
-  }
+  const { max } = buildProjectBounds(size);
   for (const region of delta.parts) {
     const path = splitProgramPath(region.name).join("/");
     if (path !== region.name || knownPaths.has(path) || !integerInRange(region.writes, 1, delta.writes)) {
@@ -118,14 +113,20 @@ function prepareChanges(history: SceneHistory, context: BuildContext, delta: Pro
     }
     knownPaths.add(path);
     for (const { from, to } of [region.bounds, ...(region.own ? [region.own] : [])]) {
-      if (!validBuildPosition(from) || !validBuildPosition(to) || buildAxes.some(axis => from[axis] > to[axis]) ||
-          !context.expandable && (!containsBuildPosition(context.projectBounds, from) || !containsBuildPosition(context.projectBounds, to))) {
+      if (!validBuildPosition(from, max) || !validBuildPosition(to, max) || buildAxes.some(axis => from[axis] > to[axis])) {
         throw new Error("Invalid program region bounds.");
       }
-      if (!scoped) includeProgramExtent(extent, to);
     }
   }
+}
 
+function prepareChanges(history: SceneHistory, context: BuildContext, delta: ProgramDelta, scoped: boolean) {
+  const maxWrites = scoped ? programLimits.maxWrites : programLimits.maxUploadCells + programLimits.maxBlocks;
+  if (!integerInRange(delta.writes, delta.changes.length, maxWrites) || delta.changes.length > programLimits.maxChanges) {
+    throw new Error("Invalid construction change count.");
+  }
+
+  const limit = programWriteLimit(context);
   const changes: SceneBlock[] = [];
   const materials = workflowMaterials(context.blockCatalog, undefined);
   const compare = scoped ? (block: SceneBlock | undefined) => materials.compare(block?.state) : programSceneState(context.blockCatalog);
@@ -137,7 +138,7 @@ function prepareChanges(history: SceneHistory, context: BuildContext, delta: Pro
     const key = buildPositionKey(block);
     if (touched.has(key)) throw new Error(`Duplicate candidate change at ${key}.`);
     touched.add(key);
-    assertProgramWrite(context, block);
+    assertProgramWrite(context, block, limit);
     let state = normalized.get(block.state);
     if (state === undefined) {
       state = scoped ? materials.normalize(block.state, false) : normalizeBuildBlockState(block.state, context.blockCatalog);
@@ -147,7 +148,6 @@ function prepareChanges(history: SceneHistory, context: BuildContext, delta: Pro
     if (compare(old) === state && block.entity === undefined) continue;
     if (old?.entity !== undefined) throw new Error(`Position (${key}) contains a protected block entity.`);
     if (block.entity !== undefined && (!scoped || state === AIR)) throw new Error(`Unexpected candidate entity at (${key}).`);
-    if (!scoped || state !== AIR) includeProgramExtent(extent, block);
     if (state === AIR) counts.removed++;
     else if (old) counts.replaced++;
     else counts.added++;
@@ -155,11 +155,7 @@ function prepareChanges(history: SceneHistory, context: BuildContext, delta: Pro
   }
   const blockCount = history.blockCount + counts.added - counts.removed;
   if (blockCount > programLimits.maxBlocks) throw new Error(`The local scene can contain up to ${programLimits.maxBlocks} blocks.`);
-  const size = context.expandable ? { width: extent.x + 1, height: extent.y + 1, length: extent.z + 1 } : context.size;
-  if (context.expandable && size.width * size.height * size.length > programLimits.maxPlotCells) {
-    throw new RangeError(`The expanded plot would exceed ${programLimits.maxPlotCells} cells.`);
-  }
-  return { changes, counts, blockCount, size };
+  return { changes, counts, blockCount };
 }
 
 function affectedParts(history: SceneHistory, old: readonly ProgramRegion[], recipe: ProgramRecipe, delta: ProgramDelta) {
@@ -176,39 +172,97 @@ function affectedParts(history: SceneHistory, old: readonly ProgramRegion[], rec
   return [...replacements, ...removals];
 }
 
-function programStateAfter(history: SceneHistory, records: Map<string, AgentProgramRecord>, entry: AppliedProgramRecord) {
-  const discarded = new Set<string>();
-  for (let pos = history.version + 1; pos <= history.latestVersion; pos++) {
-    const marker = history.entryMeta(pos)?.marker;
-    if (marker) discarded.add(marker);
+async function programStateAfter(reader: ProjectLiveReader, records: Map<string, AgentProgramRecord>, entry: AppliedProgramRecord,
+  signal: AbortSignal) {
+  const { head } = reader;
+  const next: AgentProgramRecord[] = [];
+  const retained = new Set([entry.marker]);
+  const unresolved = new Set<string>();
+  for (const record of records.values()) {
+    const marker = record.marker;
+    const position = isProjectProgramMarker(marker) ? await reader.lookupRetainedMarker(marker, head.latestVersion, signal) : null;
+    if (position !== null && position > head.cursor) continue;
+    next.push(record);
+    if (position !== null) retained.add(marker);
+    else if (isProjectProgramMarker(marker)) unresolved.add(marker);
   }
-  const next = [...records.values()].filter(record => !discarded.has(record.marker));
+  if (unresolved.size) await retainBaseRecipes(reader, unresolved, retained, signal);
   next.push(entry);
   const sourceCharacters = next.reduce((length, { recipe }) => length + recipe.code.length + (recipe.source === "program" ?
     JSON.stringify({ source: recipe.source, engine: recipe.engine, options: recipe.options, catalogHash: recipe.catalogHash }).length : 0), 0);
   if (next.length > recipeLimit || sourceCharacters > sourceBudget) {
     throw new Error("This project's stored construction recipes exceed the local budget.");
   }
-  return next;
+  return { next, retained };
+}
+
+async function retainBaseRecipes(reader: ProjectLiveReader, unresolved: ReadonlySet<string>, retained: Set<string>, signal: AbortSignal) {
+  const { head } = reader;
+  const recipes = (await readPinnedAttachments(reader, signal))?.descriptor.roles.recipes;
+  if (!recipes) return;
+  const manifest = { mode: "current", size: head.summary.size, recipes } as V6ProjectManifest;
+  const candidates: { marker: string; recipe: import("./projectStore/records.ts").ProjectRecordRef<10> }[] = [];
+  const assets = await readV6ProjectAssets(manifest, ref => reader.readRecord(ref, signal), {
+    signal, visitRecipeItem({ marker, recipe }) {
+      if (unresolved.has(marker)) candidates.push({ marker, recipe });
+    },
+  });
+  for await (const _ of assets.recipes ?? []) signal.throwIfAborted();
+  for (const { marker, recipe } of candidates) {
+    if (await reader.lookupBaseRecipe({ baseId: head.baseId, base: head.refs.base, baseMetadata: head.refs.baseMetadata,
+      marker, recipe }, signal)) retained.add(marker);
+  }
+}
+
+/** Bind the attachment producer to the selected predecessor before a native preview or held commit. */
+export async function prepareAgentProgramAttachments(prepared: PreparedAgentScene, scope: ProjectLiveScope): Promise<PreparedAgentScene> {
+  const pending = pendingPrograms.get(prepared);
+  if (!pending) return prepared;
+  const { head, size, entry } = pending;
+  const { signal } = scope;
+  const reader = await (await getProjectStorageOperations()).openReader(head, scope);
+  try {
+    const records = recordsByMarker(await readProjectAssetProgramState(reader, signal));
+    const state = await programStateAfter(reader, records, entry, signal);
+    const programState = freezeHistoryValue(structuredClone(state.next));
+    checkProjectLiveScope(scope);
+    return Object.freeze({ ...prepared, programState, stageAttachments(session, signal) {
+      if (!matchesSavedHead(session.head, head)) throw new Error("The pinned program predecessor changed.");
+      return stageProjectProgramState(session, programState, { signal,
+        context: { mode: "full", size, sourceFormat: head.summary.sourceFormat }, hasRecipeMarker: marker => state.retained.has(marker) });
+    } } satisfies PreparedAgentScene);
+  } finally { await reader.release(); }
 }
 
 export async function prepareProgramScene(head: ProjectHead, history: SceneHistory, context: BuildContext,
-  previewId: string, owner: string, source: ProgramSource, overlayOnly = false) {
+  previewId: string, owner: string, source: ProgramSource, scope: ProjectLiveScope, overlayOnly = false, expectedWorkflow?: Commit["guard"]) {
+  const reader = await (await getProjectStorageOperations()).openReader(head, scope);
+  try {
+    return await planProgramScene(reader, history, context, previewId, owner, source, scope, overlayOnly, expectedWorkflow);
+  } finally { await reader.release(); }
+}
+
+async function planProgramScene(reader: ProjectLiveReader, history: SceneHistory, context: BuildContext,
+  previewId: string, owner: string, source: ProgramSource, scope: ProjectLiveScope, overlayOnly: boolean, expectedWorkflow?: Commit["guard"]) {
+  const { head } = reader, { signal } = scope;
   const { code, seed, label, delta } = source;
-  const records = recordsByMarker(await readProjectProgramState(head));
   const { size: previousSize, expandable } = head.summary;
-  const bound = { ...context, size: previousSize, expandable, projectBounds: buildProjectBounds(previousSize) };
-  const { changes, counts, blockCount, size } = prepareChanges(history, bound, delta, !!source.recipe || !!source.strict);
-  const previous = activeRecipe(history, records)?.parts ?? [];
+  const bound = withBuildContext(context, { size: previousSize, expandable, projectBounds: buildProjectBounds(previousSize) });
+  const { changes, counts, blockCount } = prepareChanges(history, bound, delta, !!source.recipe || !!source.strict);
+  const growth = planProjectGrowth({ summary: head.summary, scene: history.workflowState(),
+    activeRun: expectedWorkflow != null, scope: bound, netWrites: changes });
+  if (!growth.ok) throw new RangeError("The construction changes no longer fit the project's build bounds.");
+  const { size, axes } = growth.plan;
+  validateRegions(delta, size);
+  const previous = (await reader.readCurrentRecipe(head.cursor, signal))?.recipe.parts ?? [];
   const origin = source.recipe ?? (delta.cells !== undefined ? { source: "gmv1" as const } : {});
   const recipe: ProgramRecipe = { code, seed, parts: combineRegions(delta.cleared ? [] : previous, delta.parts), ...origin };
   const partChanges = affectedParts(history, previous, recipe, delta);
   const meta = { label, author: "agent" as const, time: Date.now() };
   const overlay = new SceneOverlay(history);
-  const sizeChanged = size.width !== previousSize.width || size.height !== previousSize.height || size.length !== previousSize.length;
   const partsChanged = partChanges.some(part => !sameWorkflowValue(history.partAt(part.id), "removed" in part ? undefined : part));
   const patch = overlay.stageEdit({ blocks: changes, partChanges,
-    meta: changes.length || partsChanged || sizeChanged ? { ...meta, marker: previewId } : meta });
+    meta: changes.length || partsChanged || axes.length ? { ...meta, marker: previewId } : meta });
   const info: AgentProgramReceipt = {
     projectId: head.id, previewId, label, baseRevision: head.generation, revision: head.generation,
     storageRevision: head.generation, applied: false, previewOnly: true, baseContextRevision: context.contextRevision,
@@ -220,10 +274,13 @@ export async function prepareProgramScene(head: ProjectHead, history: SceneHisto
   const { previewOnly, parts, ...saved } = info;
   const committed: AgentProgramReceipt = { ...saved, parts, revision, storageRevision: revision, applied: true,
     history: { cursor: overlay.version, length: overlay.latestVersion } };
-  const programState = patch && !overlayOnly ? programStateAfter(history, records, { owner, marker: previewId, recipe, receipt: committed }) : undefined;
-  info.capacity = programPreviewCapacity(head, history, patch, size, previewId, records, programState);
+  info.capacity = projectSceneCapacity(history, patch, { size, overlay }).report;
   const diff: PreparedAgentScene["diff"] = { kind: "build", operationId: previewId, range: buildProjectBounds(size),
     changed: changes.length, erased: counts.removed, placed: counts.added, replaced: counts.replaced,
     unchanged: delta.writes - changes.length, examples: [] };
-  return { overlay, info, committed, prepared: { patch, size, diff, label, programState } satisfies PreparedAgentScene };
+  checkProjectLiveScope(scope);
+  const prepared = Object.freeze({ patch, overlay, size, diff, label, expectedWorkflow }) satisfies PreparedAgentScene;
+  if (patch && !overlayOnly) pendingPrograms.set(prepared, freezeHistoryValue({ head, size,
+    entry: structuredClone({ owner, marker: previewId, recipe, receipt: committed }) }));
+  return { overlay, info, committed, prepared };
 }

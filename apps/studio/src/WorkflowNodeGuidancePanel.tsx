@@ -58,7 +58,8 @@ export function WorkflowNodeGuidancePanel({ nodeId, typeId, model }: {
         {instructionBytes} / {guidanceLimits.instructionBytes} 字节 · UTF-8
       </small>
       <SkillMounts pins={draft.skills} library={state.library} blobs={blobs} change={skills => update({ ...draft, skills })}
-        validate={skills => validateGuidance(assembleGuidance(nodeId, { ...draft, skills }, blobs))} reload={model.reload} />
+        validate={skills => validateGuidance(assembleGuidance(nodeId, { ...draft, skills }, blobs))}
+        saveSkill={model.saveSkill} deleteSkill={model.deleteSkill} />
       <div className="workflow-guidance-total">
         <strong>配置总量</strong><span data-invalid={totalBytes > guidanceLimits.guidanceBytes}>
           {(totalBytes / 1024).toFixed(1)} / {(guidanceLimits.guidanceBytes / 1024).toFixed(1)} KiB</span>

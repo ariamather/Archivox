@@ -1,6 +1,6 @@
 import type { SceneBlock } from "../../../packages/core/src/index.ts";
 import { insideBuildGrid, type BuildPosition } from "@voxel/workflow-kernel/buildInspection";
-import type { VoxelAxis, VoxelSign } from "./buildVoxelFaces.ts";
+import type { VoxelAxis, VoxelSign } from "./voxelFaces.ts";
 import type { Size } from "./scene.ts";
 
 export type BuildHit = BuildPosition & { adjacent: BuildPosition; face?: { axis: VoxelAxis; sign: VoxelSign; plane: number } };

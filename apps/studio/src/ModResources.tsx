@@ -9,6 +9,7 @@ import { vanillaKey, vanillaVersion, type LibrarySnapshot } from "./resourceLibr
 type Props = {
   catalog: LibrarySnapshot | null;
   importFiles: (files: File[]) => void;
+  pickNativeResources?: () => void;
   removeSource: (key: string) => void;
   installBase: () => void;
   busy: boolean;
@@ -26,7 +27,7 @@ function focusSelection(heading: HTMLHeadingElement | null) {
   heading?.focus({ preventScroll: true });
 }
 
-export function ModResources({ catalog, importFiles, removeSource, installBase, busy, baseNotice, brush, onUseBrush, disabled, cacheNotice }: Props) {
+export function ModResources({ catalog, importFiles, pickNativeResources, removeSource, installBase, busy, baseNotice, brush, onUseBrush, disabled, cacheNotice }: Props) {
   const picker = useRef<HTMLInputElement>(null);
   const selectedHeading = useRef<HTMLHeadingElement>(null);
   const [selectedId, setSelectedId] = useState<string>();
@@ -50,7 +51,7 @@ export function ModResources({ catalog, importFiles, removeSource, installBase, 
         {catalog?.sources.some(source => source.key === vanillaKey) ? <p>原版基础材质 · Java {vanillaVersion}</p>
           : <div><p role="status">{baseNotice || "原版基础材质尚未就绪。"}</p>
             <button type="button" onClick={installBase} disabled={busy || baseNotice.startsWith("正在")}>下载原版材质</button></div>}
-        <button type="button" disabled={disabled || busy} onClick={() => picker.current?.click()}>导入 JAR 或资源包</button>
+        <button type="button" disabled={disabled || busy} onClick={pickNativeResources ?? (() => picker.current?.click())}>导入 JAR 或资源包</button>
         <input ref={picker} type="file" accept=".jar,.zip" multiple hidden aria-label="选择模组 JAR"
           onChange={(event) => {
             const files = Array.from(event.currentTarget.files ?? []);

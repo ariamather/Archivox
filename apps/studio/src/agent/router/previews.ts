@@ -1,6 +1,6 @@
 import type { EditGuards, EditTarget } from "../../../../../packages/agent-tools/src/edit-transaction.ts";
 import { releaseEditCandidate, type PrepareEditInput, type VoxelEdit } from "../../agentEditCandidates.ts";
-import type { PreparedAgentScene } from "../../storage.ts";
+import type { PreparedAgentScene } from "../../projectStore/agentWrites.ts";
 import { commitCandidate, prepareCandidate, programHost } from "./editActions.ts";
 import { agentAuthority } from "./edits.ts";
 import { buildKey } from "./scope.ts";
@@ -77,13 +77,14 @@ export function prepareProgramPreview(kind: "program" | "import"): Handler {
   };
 }
 
-export const commitPreview: Handler = async ({ call, previews }, args) => {
+export const commitPreview: Handler = async ({ call, previews, beforeDelivery }, args) => {
   const input: EditTarget = { opId: args.opId as string, previewId: args.previewId as string };
   const staged = previews.staged.current;
   const item = staged && ownsPreview(staged, call) && staged.previewId === input.previewId ? staged : undefined;
   const publish = item && previews.beginApply();
   try {
-    const result = await commitCandidate(call, input);
+    const invocation = call.intent.kind === "applyPreview" && item ? { ...call, owner: item.authority.owner } : call;
+    const result = await commitCandidate(invocation, input, beforeDelivery);
     call.verify();
     if (item && previews.staged.current === item) previews.discard();
     if (item && publish && result.legacy) publish(item, result.legacy, result.receipt.opId);

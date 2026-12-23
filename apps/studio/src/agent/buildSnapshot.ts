@@ -4,11 +4,13 @@ import { buildProjectBounds } from "../../../../packages/agent-tools/src/build-e
 import type { BuildBlockCatalog } from "../../../../packages/agent-tools/src/build-operations";
 import type { useEditorState } from "../editor/useEditorState";
 import type { Project } from "../project/useProjectSession";
-import type { ConfirmedProjectScene } from "../storage";
+import type { ConfirmedProjectScene } from "../projectWriteSet.ts";
 import { structureViewData } from "../agentStructure";
 import { emptyBuildScope, type BuildContext } from "../buildContext";
 import type { RequestList } from "./useAgentInbox";
 import { isStructureDialog } from "./commands/guards";
+import { readForTool, sceneToolBudget } from "../sceneToolRead.ts";
+import type { SceneBlock } from "../../../../packages/core/src/index.ts";
 
 export type EditorState = ReturnType<typeof useEditorState>;
 export type AgentEditor = Pick<EditorState, "agent" | "parts" | "view" | "viewport" | "toolsDisabled"> & {
@@ -41,8 +43,10 @@ export function buildView(editor: AgentEditor, showDetails: boolean, dialog: str
 export function buildSnapshot(project: Project, editor: AgentEditor, view: BuildContext["view"], blockCatalog: BuildBlockCatalog | undefined,
   scope: typeof emptyBuildScope, requests: RequestList): LiveBuildContext {
   const { id: projectId, title, generation: revision, history, size, expandable } = project;
-  const context: LiveBuildContext = { ...scope, projectId, title, revision, size, expandable,
-    query: history.query, get blocks() { return history.blocks(); },
+  const { query } = history;
+  let blocks: readonly SceneBlock[];
+  const context: LiveBuildContext = { ...scope, projectId, title, revision, size, expandable: scope.unitScope ? false : expandable,
+    query, get blocks() { return blocks ??= readForTool(query, null, sceneToolBudget("Studio build snapshot")); },
     projectBounds: buildProjectBounds(size), templateDataVersion: project.document?.dataVersion,
     blockCatalog, parts: editor.parts.all, view, sharedSelection: editor.selection.sharedSelection,
     timeline: { position: history.version, latestPosition: history.latestVersion }, ...requestContext(requests),

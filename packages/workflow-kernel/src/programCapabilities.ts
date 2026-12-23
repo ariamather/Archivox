@@ -4,19 +4,16 @@ import { standalonePlot } from "./standalonePlot.ts";
 import { guideQueryLimits } from "./workflowGuideLimits.ts";
 import { maxSnapshotRows, maxOwnershipSpans, maxFloodCells } from "./workflowInspection.ts";
 
-// Discovery text is checked against the codec by the capacity contract test. The headless
-// execution kernel has no project-file dependency; Studio performs numerical admission.
-const portable = "1,500,000 rows, 96 MiB history.json, 128 MiB ZIP, 160 MiB inflated. Per-entry and JSON structure budgets also apply.";
 export const capacityLimits = {
-  construction: { maxLiveBlocks: programLimits.maxBlocks, maxPlotAxis: programLimits.maxPlotAxis, maxPlotCells: programLimits.maxPlotCells },
+  construction: { maxLiveBlocks: programLimits.maxBlocks, maxPlotAxis: programLimits.maxPlotAxis, maxWorkflowCells: programLimits.maxPlotCells },
   inspection: { maxSnapshotRows, maxOwnershipSpans, maxFloodCells },
-  portableFull: "Base and retained edits including air and redo, up to 32,768 steps. " + portable,
-  portableCurrent: "Current live blocks. " + portable,
+  portableFull: "V6 base and retained edits including air and redo. Request a full project export check.",
+  portableCurrent: "V6 current live blocks. Request a current project export check.",
   stamp: { maxLiveBlocks: 1_000_000, maxOccupiedVolume: 1_000_000, maxBlockEntities: 0 },
 } as const;
 
 const runtime = "Synchronous JavaScript inside a memory- and time-limited QuickJS WebAssembly worker. No DOM, network, imports or project credentials.";
-const coordinates = "X east, Y up, Z south. Coordinates round to integer cells and boxes include their opposite corners. New expandable plots grow within 768 cells per axis; imported plots keep their bounds.";
+const coordinates = "X east, Y up, Z south. Coordinates round to integer cells and boxes include their opposite corners. Blank plots default to 100×100×100. Expandable plots grow on positive axes up to 768 per axis. Larger imported axes can be retained. Dense visits and workflow expansion have separate limits.";
 const core = {
   engine: "scoped_v2",
   summary: "Local frames, material states, scoped reads/writes, and clearing a part's own layers with voxel.clearOwn (do not write minecraft:air to clear blocks).",

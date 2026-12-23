@@ -1,3 +1,17 @@
+import { editError } from "../../../../packages/agent-tools/src/edit-transaction.ts";
+import { equalWriteMask } from "../sceneReadGeometry.ts";
+import { sameWorkflowValue } from "../../../../packages/core/src/workflowScene.ts";
+import { buildProjectBounds } from "../../../../packages/agent-tools/src/build-edit.ts";
+import { awaitCapture, captureSignal } from "../agentCapture.ts";
+import type { AgentEffectScope } from "../agentOperations.ts";
+import { applyUnitScope } from "../agentUnitBinding.ts";
+import type { OpenProject } from "../project/useProjectSession.ts";
+import { isIdentifier, type ProjectHead } from "../projectStore/records.ts";
+import { checkProjectLiveScope, type ProjectLiveScope } from "../projectStore/scope.ts";
+import { matchesSavedHead } from "../projectWriteSet.ts";
+import { activeSite } from "../site/session.ts";
+import type { UnitActivation } from "../site/unitTransition.ts";
+import type { SiteStore } from "../../../../packages/masterplan/src/siteStore.ts";
 import { useLayoutEffect, useMemo, useRef } from "react";
 import type { ConfirmedReadSnapshot } from "../project/confirmedRead.ts";
 import type { Project } from "../project/useProjectSession";
@@ -5,9 +19,9 @@ import type { BuildScopeChange } from "../buildContext";
 import type { WorkflowStageIntents } from "../workflow/useWorkflowStage";
 import { applyViewClip } from "@voxel/workflow-kernel/buildInspection";
 import type { AgentConnectionsProps, RelayHandoff, RouteTools } from "./router/types";
-import { buildSnapshot, buildView, type LiveBuildContext, type AgentEditor } from "./buildSnapshot";
-import { bindAgentBuild, requireAgentSession, useAgentScope, type SessionHandle } from "./useAgentScope";
-import { useAgentInbox } from "./useAgentInbox";
+import { buildSnapshot, buildView, type LiveBuildContext, type AgentEditor, type EditorState } from "./buildSnapshot";
+import { bindAgentBuild, requireAgentSession, useAgentScope, type AgentBuildBinding, type SessionHandle } from "./useAgentScope";
+import { requireUnitInbox, useAgentInbox } from "./useAgentInbox";
 import type { useAgentMaterials } from "./useAgentMaterials";
 import { applyCandidate } from "./commands/apply";
 import { decorateInboxResult, finishCollaboration, loadBuildRequest, loadOlderBuildRequests, openInboxPublish,
@@ -74,7 +88,7 @@ type AgentModel = Omit<AgentConnectionsProps["model"], "providerDraft">;
 type AgentHostOptions = {
   project?: Project;
   handle?: SessionHandle;
-  editor: AgentEditor;
+  editor: AgentEditor & Pick<EditorState, "livePolicy">;
   materials: AgentMaterials;
   panels: AgentPanels;
   projectEffects: AgentProjectEffects;
@@ -100,10 +114,159 @@ function connectionModel(buildContext: LiveBuildContext, editor: AgentEditor, ca
   } satisfies AgentModel;
 }
 
+export type SiteUnitWriter = {
+  route: AgentEffectScope;
+  readHead(): ProjectHead;
+  preflight(store: SiteStore, unitId: string, head: ProjectHead): void;
+  activate(opened: OpenProject | undefined, transfer: (id: string) => void): SessionHandle;
+  confirm(handle: SessionHandle, activation: UnitActivation, verifyConnection: () => void): Promise<ProjectLiveScope & {
+    value: ReturnType<ReturnType<typeof useAgentScope>["acquireConfirmedRead"]>["model"]["buildContext"];
+    scopeId?: string;
+  }>;
+};
+
+function awaitUnitPresentation(signal: AbortSignal, subscribe: (check: () => void) => () => void, ready: () => boolean) {
+  return new Promise<void>((resolve, reject) => {
+    const stop = () => { cleanup(); reject(signal.reason); };
+    const check = () => { if (ready()) { cleanup(); resolve(); } };
+    const unsubscribe = subscribe(check);
+    const cleanup = () => { unsubscribe(); signal.removeEventListener("abort", stop); };
+    signal.addEventListener("abort", stop, { once: true });
+    if (signal.aborted) stop();
+    else check();
+  });
+}
+
+async function withAgentWriter<T>(build: AgentBuildBinding, signal: AbortSignal | undefined,
+  use: (route: AgentEffectScope, head: () => ProjectHead) => Promise<T>) {
+  signal?.throwIfAborted();
+  const head = build.readBuild().projectScene.head;
+  const lock = build.handle.beginOperation("正在处理 Agent 操作", { saving: true });
+  function readHead() {
+    lock.verify();
+    build.verify();
+    const live = build.handle.readConfirmed(true).head;
+    if (live !== head) throw new Error("工程已更改，请重新读取。");
+    return live;
+  }
+  try {
+    readHead();
+    signal?.throwIfAborted();
+    // Only the effect that owns this lock can read through its busy state.
+    return await use({ ...lock.scope, readBuild() {
+      signal?.throwIfAborted();
+      readHead();
+      return build.readBuild(true);
+    } }, readHead);
+  } finally {
+    lock.release();
+  }
+}
+
+type UnitPresentation = Pick<ReturnType<typeof useAgentScope>, "acquireConfirmedRead" | "presented" | "subscribe">;
+type UnitInbox = Pick<ReturnType<typeof useAgentInbox>, "read" | "ready">;
+type RegisterUnitEditor = AgentHostOptions["editor"]["livePolicy"]["confirmAgentEditor"];
+
+async function confirmUnit(target: SessionHandle, activation: UnitActivation, signal: AbortSignal | undefined,
+  verifyConnection: () => void, scope: UnitPresentation, inbox: UnitInbox, register: RegisterUnitEditor) {
+  const writer = target.bindWriter();
+  const delivery = {
+    signal: captureSignal(captureSignal(signal, activation.signal), target.writerSignal ?? target.signal)!,
+    verifyCurrent() { writer.verify(); verifyConnection(); },
+  };
+  await target.awaitReadable(activation.head, delivery);
+  const read = () => scope.acquireConfirmedRead(target);
+  const selected = () => activeSite()?.store === activation.store && activeSite()?.focus === activation.focus;
+  const presented = () => {
+    const requests = inbox.read();
+    return inbox.ready(target) === requests && scope.presented(target, requests);
+  };
+  await awaitUnitPresentation(delivery.signal, scope.subscribe, () => Boolean(presented() && selected()));
+  checkProjectLiveScope(delivery);
+  const requests = inbox.read();
+  const value = read().model.buildContext;
+  if (requests.error || value.finished) {
+    throw editError(value.finished ? "collaboration_finished" : "result_unknown", "The target collaboration inbox is unavailable.");
+  }
+  const scopeId = await awaitCapture(register(target, activation.head, value.contextRevision), delivery.signal);
+  function verifyCurrent() {
+    checkProjectLiveScope(delivery);
+    const latest = read();
+    const now = latest.model.buildContext;
+    if (now.contextRevision !== value.contextRevision || now.selectionRevision !== value.selectionRevision ||
+        !sameWorkflowValue(now.unitScope, value.unitScope) || !sameWorkflowValue(now.writeRange, value.writeRange) ||
+        !equalWriteMask(now.writeMask, value.writeMask) || now.finished || !matchesSavedHead(latest.snapshot.head, activation.head) ||
+        !selected() || requests !== inbox.read() || !presented()) {
+      throw editError("stale_guards", "The Unit editor changed before delivery.");
+    }
+  }
+  verifyCurrent();
+  return { signal: delivery.signal, verifyCurrent, value, scopeId };
+}
+
+type UnitWriterHost = {
+  bind(session: string): AgentBuildBinding;
+  inbox: UnitInbox;
+  scope: UnitPresentation & Pick<ReturnType<typeof useAgentScope>, "captureUnitLock">;
+  activate(opened: OpenProject, transfer: (id: string) => void): SessionHandle;
+  register: RegisterUnitEditor;
+};
+
+export function createSiteUnitWriter({ bind, inbox, scope, activate, register }: UnitWriterHost) {
+  return async function withSiteUnitWriter<T>(session: string, signal: AbortSignal | undefined, use: (unit: SiteUnitWriter) => Promise<T>) {
+    const build = bind(session);
+    const head = build.handle.readHistory()?.head;
+    if (!head) throw editError("stale_guards", "Read the current project before changing its Unit.");
+    const life = captureSignal(signal, build.handle.writerSignal ?? build.handle.signal)!;
+    build.handle.admitPublishedRead();
+    await build.handle.awaitReadable(head, { signal: life, verifyCurrent: build.verify });
+    const readInbox = () => requireUnitInbox(build.handle, inbox.read, inbox.ready,
+      (handle, requests) => scope.presented(handle, requests)?.model.buildContext);
+    const initial = readInbox();
+    function verifyInbox() {
+      build.verify();
+      if (readInbox() !== initial) throw editError("stale_guards", "The source collaboration inbox changed.");
+    }
+    return withAgentWriter(build, life, (writer, readSourceHead) => {
+      const readHead = () => { verifyInbox(); return readSourceHead(); };
+      const route = { ...writer, verifyCurrent() { writer.verifyCurrent(); verifyInbox(); }, readBuild() {
+        verifyInbox();
+        return writer.readBuild();
+      } };
+      return use({
+        route, readHead,
+        preflight(store, unitId, candidate) {
+          const unit = store.frame.plan.units.find(unit => unit.id === unitId)!;
+          const prospective = applyUnitScope(scope.captureUnitLock(), {
+            binding: store.binding(unitId), origin: unit.origin,
+            sourceRevision: store.frame.heads[unitId].project.manifest.sourceRevision,
+          }, buildProjectBounds(candidate.summary.size));
+          if (!isIdentifier(candidate.id, 80) || candidate.summary.title.length > 256 || !candidate.summary.title ||
+              new TextEncoder().encode(JSON.stringify(prospective.unitScope)).length > 500_000) {
+            throw editError("unit_unavailable", "The Unit exceeds the limits for project handoff or scope delivery.");
+          }
+        },
+        activate(opened, transfer) {
+          readHead();
+          if (!opened) return build.handle;
+          return activate(opened, transfer);
+        },
+        confirm(target, activation, verifyConnection) {
+          return confirmUnit(target, activation, signal, verifyConnection, scope, inbox, register);
+        },
+      });
+    });
+  };
+}
+
 export function useAgentHost({ project, handle, editor, materials, panels, projectEffects, projectActionsLocked }: AgentHostOptions) {
-  const scope = useAgentScope(project?.size);
+  const scope = useAgentScope(project?.size, editor.view.maxLayer, (current, domain) => {
+    editor.livePolicy.publishDomain(current, domain);
+    editor.livePolicy.observePredecessor(current);
+  });
   const inbox = useAgentInbox(project?.id, handle, scope.advance);
   const relayHandoff = useRef<RelayHandoff>({ current: null, epoch: 0 }).current;
+  const renderWriter = useRef<{ session: string; readHead: () => unknown }>(null);
   useLayoutEffect(() => observeRelayPreference(relayHandoff), [relayHandoff]);
   const { mode, layer, clip, cut, brush, tool, side, structureView } = editor.view;
   const { all, hidden, isolated, agentIsolated } = editor.parts;
@@ -133,18 +296,55 @@ export function useAgentHost({ project, handle, editor, materials, panels, proje
     }
   }
 
+  function withAgentEffectWriter<T>(session: string, signal: AbortSignal | undefined,
+    use: (route: AgentEffectScope, head: () => ProjectHead) => Promise<T>, purpose?: "render") {
+    signal?.throwIfAborted();
+    return withAgentWriter(bind(session), signal, async (writer, readHead) => {
+      const renderEffect = purpose === "render" ? { session, readHead } : undefined;
+      try {
+        if (renderEffect) renderWriter.current = renderEffect;
+        return await use(writer, readHead);
+      } finally {
+        if (renderWriter.current === renderEffect) renderWriter.current = null;
+      }
+    });
+  }
+
+  const unitReset = useRef<ReturnType<typeof scope.captureUnitLock>>(undefined);
+
+  const withSiteUnitWriter = createSiteUnitWriter({
+    bind, inbox, scope, register: editor.livePolicy.confirmAgentEditor,
+    activate(opened, transfer) {
+      unitReset.current = scope.captureUnitLock();
+      try {
+        transfer(opened.id);
+        return projectEffects.activate(opened);
+      }
+      finally { unitReset.current = undefined; }
+    },
+  });
+
   const capture = { editor, materials: materials.settle, saveExport: projectEffects.saveExport };
   const acquireConfirmedRead = (session: string) => scope.acquireConfirmedRead(requireAgentSession(handle, session));
   const tools: RouteTools = {
     acquireConfirmedRead,
+    admitRenderEffectRead(session) {
+      const active = renderWriter.current;
+      if (active?.session === session) active.readHead();
+      else bind(session).readEdit();
+    },
+    withAgentEffectWriter,
+    withSiteUnitWriter,
     readyRender: (_session, signal) => materials.readyRender(signal),
+    siteRenderResources: materials.settle,
     loadBuildRequest: async (session, requestId) => loadBuildRequest(bind(session), requestId),
-    runInboxTool: async (session, name, args, signal) => runInboxCommand(inboxCommand(session, signal), name, args),
+    runInboxTool: async (session, name, args, signal, writer) => runInboxCommand(inboxCommand(session, signal), name, args, writer),
     decorateInboxResult: async (session, name, result, owner) => decorateInboxResult(inboxCommand(session), name, result, owner),
     runProjectTool: async (session, name, args, transfer, authority) => runProjectCommand(bind(session), name, args, transfer, projectEffects,
       capture, panels.dismissDialog, authority),
     runStructureTool: async (session, name, args, operation) => runStructureCommand(bind(session), name, args, editor, panels, scope, operation),
-    runNavigationTool: async (session, name, args, operation) => runNavigationCommand(bind(session), name, args, editor, projectActionsLocked, operation),
+    runNavigationTool: async (session, name, args, operation, writer) =>
+      runNavigationCommand(bind(session), name, args, editor, projectActionsLocked, operation, writer),
     commitCandidate: async (session, authority, input) => applyCandidate(bind(session), authority, input),
     read: session => bind(session).readEdit(),
     readView: async (session, view, control) => readAgentView(bind(session), capture, view, control),
@@ -159,7 +359,7 @@ export function useAgentHost({ project, handle, editor, materials, panels, proje
     readBuild: (session: string, allowBusy = false) => bind(session).readBuild(allowBusy),
     reset() {
       inbox.reset();
-      scope.reset();
+      scope.reset(unitReset.current);
     },
     panel: {
       requests: inbox.requests.requests, requestError: inbox.requests.error, requestTotal: inbox.requests.total, inbox: inbox.requests.inbox,

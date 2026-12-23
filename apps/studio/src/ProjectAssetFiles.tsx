@@ -2,8 +2,12 @@ import { useEffect, useState } from "react";
 import { agentNoteUpdates, readAgentNotes, type AgentNote } from "./agentNotes";
 import { exportUpdates, listExports, type ExportRecord } from "./exportJournal";
 import { getNativeBridge } from "./nativeBridge";
-import { saveStudioFile, studioFileName } from "./projectFiles";
-import { loadProjectSource, type ProjectRecord } from "./storage";
+import { compareBytes } from "../../../packages/project-file/src/v6Records.ts";
+import { projectAssetReadScope } from "./projectAttachmentAdmission.ts";
+import { saveStudioFile, studioFileName, withFileSaveBoundary } from "./projectFiles";
+import { studioProjectScope, type ProjectLiveScope, checkProjectLiveScope } from "./projectStore/scope.ts";
+import { loadProjectSource, type ProjectRecord } from "./storage.ts";
+import { readProjectHead } from "./projectStore/session.ts";
 
 export type FileCategory = "references" | "exports";
 type Reference = AgentNote & { photo: File };
@@ -24,7 +28,9 @@ function fileSize(bytes: number) {
   return `${(bytes / 1024 ** 2).toFixed(1)} MiB`;
 }
 
-function FileDetails({ file, actionsLocked }: { file: AssetFile; actionsLocked: () => boolean }) {
+function FileDetails({ file, actionsLocked, readScope, projectId }: {
+  file: AssetFile; actionsLocked: () => boolean; readScope: ProjectLiveScope; projectId: string;
+}) {
   const reference = file.category === "references" ? file.record : undefined;
   const exported = file.category === "exports" ? file.record : undefined;
   const localFile = exported?.file;
@@ -52,8 +58,15 @@ function FileDetails({ file, actionsLocked }: { file: AssetFile; actionsLocked: 
     setDownloadError("");
     try {
       const title = file.name.slice(0, -(localFile.kind.length + 1));
+      const scope = await projectAssetReadScope(projectId, readScope);
       const bytes = new Uint8Array(await localFile.blob.arrayBuffer());
-      if (!actionsLocked()) await saveStudioFile(localFile.kind, title, bytes);
+      if (!actionsLocked()) await withFileSaveBoundary(bytes, {
+        async prepare() {
+          const latest = await listExports(projectId);
+          if (!latest.some(({ id, file: cached }) => id === file.record.id && cached)) throw new Error("此导出文件已不可用。");
+        },
+        begin() { checkProjectLiveScope(scope); },
+      }, () => saveStudioFile(localFile.kind, title, bytes));
     } catch (failure) {
       setDownloadError(failure instanceof Error ? failure.message : String(failure));
     } finally {
@@ -80,13 +93,16 @@ function FileDetails({ file, actionsLocked }: { file: AssetFile; actionsLocked: 
     {blob ? <div className="modal-actions">
       {native ? <button type="button" onClick={() => void downloadExport()} disabled={saving || locked}>另存副本</button> :
         url && <a className="asset-file-download" role="link" aria-disabled={locked || undefined} href={locked ? undefined : url} download={file.name}
-          onClick={event => { if (actionsLocked()) event.preventDefault(); }}>{reference ? "下载参考图" : "下载导出文件"}</a>}
+          onClick={event => {
+            try { checkProjectLiveScope(readScope); if (actionsLocked()) event.preventDefault(); }
+            catch { event.preventDefault(); }
+          }}>{reference ? "下载参考图" : "下载导出文件"}</a>}
     </div> : <p className="subtle">本机只保留了导出记录。请在原先保存的位置查找文件。</p>}
   </section>;
 }
 
-export function ProjectAssetFiles({ projectId, category, query, actionsLocked }: {
-  projectId: string; category: FileCategory; query: string; actionsLocked: () => boolean;
+export function ProjectAssetFiles({ projectId, category, query, actionsLocked, readScope }: {
+  projectId: string; category: FileCategory; query: string; actionsLocked: () => boolean; readScope: ProjectLiveScope;
 }) {
   const [files, setFiles] = useState<AssetFile[]>();
   const [selected, setSelected] = useState<string>();
@@ -95,23 +111,26 @@ export function ProjectAssetFiles({ projectId, category, query, actionsLocked }:
   const title = category === "references" ? "参考图" : "导出成果";
 
   useEffect(() => {
-    let active = true;
+    const controller = new AbortController();
+    const route = studioProjectScope(readScope, { signal: controller.signal, verifyCurrent() {} });
     let request = 0;
     async function refresh() {
       const token = ++request;
       try {
+        const scope = await projectAssetReadScope(projectId, route);
         const rows = await filesFor(projectId, category);
-        if (active && token === request) { setFiles(rows); setReadError(false); }
+        scope.signal.throwIfAborted();
+        if (token === request) { setFiles(rows); setReadError(false); }
       } catch {
-        if (active && token === request) { setFiles(undefined); setReadError(true); }
+        if (!route.signal.aborted && token === request) { setFiles(undefined); setReadError(true); }
       }
     }
     void refresh();
     const updates = typeof BroadcastChannel === "function"
       ? new BroadcastChannel(category === "references" ? agentNoteUpdates : exportUpdates) : null;
     if (updates) updates.onmessage = ({ data }) => { if (category === "exports" || data === projectId) void refresh(); };
-    return () => { active = false; updates?.close(); };
-  }, [projectId, category, retry]);
+    return () => { controller.abort(); updates?.close(); };
+  }, [projectId, category, retry, readScope]);
 
   if (readError) return <p className="asset-library-error" role="alert">无法读取{title}。 <button type="button" onClick={() => { setReadError(false); setRetry(retry + 1); }}>重试</button></p>;
   if (!files) return <p className="subtle" role="status">正在读取{title}…</p>;
@@ -127,12 +146,12 @@ export function ProjectAssetFiles({ projectId, category, query, actionsLocked }:
         onClick={() => setSelected(file.record.id)}><span>{file.name}</span>
         <small>{new Date(file.record.created).toLocaleDateString()}</small></button>)}
     </div>
-    <FileDetails key={activeFile.record.id} file={activeFile} actionsLocked={actionsLocked} />
+    <FileDetails key={activeFile.record.id} file={activeFile} actionsLocked={actionsLocked} readScope={readScope} projectId={projectId} />
   </div>;
 }
 
-export function ProjectSourceFile({ projectId, query, generation, actionsLocked }: {
-  projectId: string; query: string; generation?: number; actionsLocked: () => boolean;
+export function ProjectSourceFile({ projectId, query, generation, actionsLocked, readScope }: {
+  projectId: string; query: string; generation?: number; actionsLocked: () => boolean; readScope: ProjectLiveScope;
 }) {
   const [project, setProject] = useState<Pick<ProjectRecord, "title" | "source" | "sourceFormat">>();
   const [readError, setReadError] = useState(false);
@@ -140,20 +159,24 @@ export function ProjectSourceFile({ projectId, query, generation, actionsLocked 
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
-    let active = true;
-    void loadProjectSource(projectId).then(({ title, source, sourceFormat }) => {
-      if (active) { setProject({ title, source, sourceFormat }); setReadError(false); }
-    }).catch(() => { if (active) setReadError(true); });
+    const read = new AbortController();
+    setProject(undefined);
+    const route = studioProjectScope(readScope, { signal: read.signal, verifyCurrent() {} });
+    void projectAssetReadScope(projectId, route).then(scope => loadProjectSource(projectId, scope)).then(value => {
+      checkProjectLiveScope(route);
+      setProject(value);
+      setReadError(false);
+    }).catch(() => { if (!route.signal.aborted) setReadError(true); });
     const updates = typeof BroadcastChannel === "function" ? new BroadcastChannel(exportUpdates) : null;
     if (updates) updates.onmessage = ({ data }) => {
       if (data?.projectId === projectId && data.deleted) {
-        active = false;
+        read.abort();
         setProject(undefined);
         setReadError(true);
       }
     };
-    return () => { active = false; updates?.close(); };
-  }, [projectId, generation]);
+    return () => { read.abort(); updates?.close(); };
+  }, [projectId, generation, readScope]);
 
   if (readError) return <p className="asset-library-error" role="alert">无法读取工程保存的源蓝图。</p>;
   if (!project) return <p className="subtle" role="status">正在读取导入源…</p>;
@@ -168,7 +191,18 @@ export function ProjectSourceFile({ projectId, query, generation, actionsLocked 
     setDownloadError("");
     setSaving(true);
     try {
-      await saveStudioFile(kind, title, project.source);
+      const scope = await projectAssetReadScope(projectId, readScope);
+      const latest = await loadProjectSource(projectId, scope);
+      if (!latest.source || compareBytes(latest.source, project.source) !== 0 ||
+          latest.title !== project.title || latest.sourceFormat !== project.sourceFormat) throw new Error("工程保存的源蓝图已变更。");
+      const bytes = latest.source;
+      await withFileSaveBoundary(bytes, {
+        async prepare() {
+          const current = await readProjectHead(projectId, scope);
+          if (actionsLocked() || current?.generation !== generation) throw new Error("工程操作已变更。");
+        },
+        begin() { checkProjectLiveScope(scope); },
+      }, () => saveStudioFile(latest.sourceFormat ?? "schem", `${latest.title}-源蓝图`, bytes));
     } catch (failure) {
       setDownloadError(failure instanceof Error ? failure.message : String(failure));
     } finally {

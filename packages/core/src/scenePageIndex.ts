@@ -1,23 +1,18 @@
-import type { SceneBlock } from "./index.ts";
 import {
-  SCENE_PAGE_SIZE, SCENE_PAGE_VOLUME, scenePageCoords, scenePageKey, scenePageLocalIndex, scenePagePosition,
+  SCENE_PAGE_SIZE, scenePageCoords, scenePageKey, scenePageLocalIndex,
   summarizeScenePatches,
   type ClipBounds, type ReadonlyScenePage, type SceneBlockVisitor, type SceneLayerVisitor,
-  type SceneCellChange, type ScenePageCoords, type ScenePageKey, type ScenePageSnapshot, type ScenePatchEffects,
+  type ScenePageCoords, type ScenePageKey, type ScenePatchEffects,
   type SceneQueryHandle, type SceneQueryRevision, type SceneQuerySnapshot,
 } from "./renderProtocol.ts";
-import { AIR, isInteger, type ScenePatch } from "./sceneOverlay.ts";
+import type { ScenePatch } from "./sceneOverlay.ts";
+import { ScenePage, readonlyScenePage, type ScenePageSource } from "./scenePage.ts";
+import { AIR, validCoordinates, isInteger } from "./sceneValues.ts";
+
+export { ScenePage, readonlyScenePage, type ScenePageSource } from "./scenePage.ts";
 
 const LAYER_SIZE = SCENE_PAGE_SIZE ** 2;
 const MAX_LOCAL = SCENE_PAGE_SIZE - 1;
-const MAX_UINT8_ID = 255;
-// Hysteresis keeps pages near the cutoff from switching storage on successive edits.
-const SPARSE_PROMOTION_COUNT = 64;
-const SPARSE_DEMOTION_COUNT = 32;
-
-export interface ScenePageSource {
-  forEachBlock(visit: SceneBlockVisitor): void;
-}
 
 export interface ScenePageMemoryUsage {
   readonly pageCount: number;
@@ -71,209 +66,6 @@ class PageAxis<T> {
   }
 }
 
-function validCoordinates(x: number, y: number, z: number) {
-  return isInteger(x) && isInteger(y) && isInteger(z);
-}
-
-export class ScenePage {
-  readonly coords: ScenePageCoords;
-  readonly palette: string[] = [];
-  readonly #ids = new Map<string, number>();
-  readonly #stateCounts: number[] = [];
-  nonEmptyCount = 0;
-  // A full uniform page has no state buffer. Sparse pages keep only occupied indices.
-  storage: Map<number, number> | Uint8Array | Uint16Array | undefined = new Map();
-  entities?: Map<number, Uint8Array>;
-
-  constructor(coords: ScenePageCoords) {
-    this.coords = coords;
-  }
-
-  clone(): ScenePage {
-    const copy = new ScenePage(this.coords);
-    copy.palette.push(...this.palette);
-    copy.#stateCounts.push(...this.#stateCounts);
-    for (const [state, id] of this.#ids) copy.#ids.set(state, id);
-    copy.nonEmptyCount = this.nonEmptyCount;
-    copy.storage = this.storage instanceof Map ? new Map(this.storage) : this.storage?.slice();
-    // Stored entity bytes are owned and are always replaced as a unit.
-    if (this.entities) copy.entities = new Map(this.entities);
-    return copy;
-  }
-
-  stateIdAt(index: number): number {
-    if (this.storage === undefined) return 1;
-    return this.storage instanceof Map ? this.storage.get(index) ?? 0 : this.storage[index];
-  }
-
-  blockAt(index: number): SceneBlock | undefined {
-    const id = this.stateIdAt(index);
-    return id === 0 ? undefined : this.#readBlock(index, id);
-  }
-
-  #readBlock(index: number, id: number): SceneBlock {
-    const position = scenePagePosition(this.coords, index);
-    const block = { ...position, state: this.palette[id - 1] };
-    const entity = this.entities?.get(index);
-    return entity === undefined ? block : { ...block, entity: new Uint8Array(entity) };
-  }
-
-  matches(index: number, expected: SceneCellChange["before"]): boolean {
-    const id = this.stateIdAt(index);
-    if (expected === undefined) return id === 0;
-    if (id === 0 || this.palette[id - 1] !== expected.state) return false;
-    const actual = this.entities?.get(index);
-    const bytes = expected.entity;
-    if (actual === undefined || bytes === undefined) return actual === bytes;
-    return actual.length === bytes.length && actual.every((byte, i) => byte === bytes[i]);
-  }
-
-  set(index: number, state: string | undefined, entity: ArrayLike<number> | undefined): number {
-    const oldId = this.stateIdAt(index);
-    let id = state === undefined ? 0 : this.#ids.get(state);
-    if (id === undefined) {
-      if (oldId !== 0 && this.#stateCounts[oldId - 1] === 1) {
-        this.#ids.delete(this.palette[oldId - 1]);
-        this.palette[oldId - 1] = state!;
-        id = oldId;
-      } else {
-        id = this.palette.push(state!);
-        this.#stateCounts.push(0);
-      }
-      this.#ids.set(state!, id);
-    }
-
-    const delta = Number(id !== 0) - Number(oldId !== 0);
-    if (id !== oldId) {
-      this.#writeId(index, id);
-      this.nonEmptyCount += delta;
-      if (id !== 0) this.#stateCounts[id - 1]++;
-      if (oldId !== 0 && --this.#stateCounts[oldId - 1] === 0) this.#removeState(oldId);
-    }
-    if (entity !== undefined && id !== 0) {
-      (this.entities ??= new Map()).set(index, new Uint8Array(entity));
-    } else if (this.entities?.delete(index) && this.entities.size === 0) {
-      this.entities = undefined;
-    }
-    return delta;
-  }
-
-  #writeId(index: number, id: number): void {
-    if (this.storage === undefined) this.storage = new Uint8Array(SCENE_PAGE_VOLUME).fill(1);
-    if (this.storage instanceof Map) {
-      if (id === 0) this.storage.delete(index);
-      else this.storage.set(index, id);
-      if (this.storage.size > SPARSE_PROMOTION_COUNT) this.storage = this.#denseStateIds();
-      return;
-    }
-    if (id > MAX_UINT8_ID && this.storage instanceof Uint8Array) this.storage = new Uint16Array(this.storage);
-    this.storage[index] = id;
-  }
-
-  #removeState(id: number): void {
-    const lastId = this.palette.length;
-    const state = this.palette[lastId - 1];
-    this.#ids.delete(this.palette[id - 1]);
-    if (lastId !== id) {
-      this.palette[id - 1] = state;
-      this.#ids.set(state, id);
-      this.#stateCounts[id - 1] = this.#stateCounts[lastId - 1];
-      const storage = this.storage!;
-      if (storage instanceof Map) {
-        for (const [index, value] of storage) if (value === lastId) storage.set(index, id);
-      } else {
-        for (let index = 0; index < storage.length; index++) if (storage[index] === lastId) storage[index] = id;
-      }
-    }
-    this.palette.pop();
-    this.#stateCounts.pop();
-  }
-
-  compact(): void {
-    if (this.nonEmptyCount === SCENE_PAGE_VOLUME && this.palette.length === 1) {
-      this.storage = undefined;
-    } else if (this.nonEmptyCount <= SPARSE_DEMOTION_COUNT &&
-        this.storage !== undefined && !(this.storage instanceof Map)) {
-      const sparse = new Map<number, number>();
-      for (let index = 0; index < this.storage.length; index++) {
-        if (this.storage[index] !== 0) sparse.set(index, this.storage[index]);
-      }
-      this.storage = sparse;
-    }
-  }
-
-  forEachBlock(visit: SceneBlockVisitor): void {
-    if (this.storage instanceof Map) {
-      for (const [index, id] of this.storage) visit(this.#readBlock(index, id));
-    } else {
-      this.visitRange(0, SCENE_PAGE_VOLUME, visit);
-    }
-  }
-
-  /** Visits one contiguous run of local indices, with an exclusive end. */
-  visitRange(start: number, end: number, visit: SceneBlockVisitor): void {
-    for (let index = start; index < end; index++) {
-      const id = this.stateIdAt(index);
-      if (id !== 0) visit(this.#readBlock(index, id));
-    }
-  }
-
-  #denseStateIds(): Uint8Array | Uint16Array {
-    const ids = this.palette.length <= MAX_UINT8_ID
-      ? new Uint8Array(SCENE_PAGE_VOLUME)
-      : new Uint16Array(SCENE_PAGE_VOLUME);
-    if (this.storage === undefined) ids.fill(1);
-    else if (this.storage instanceof Map) {
-      for (const [index, id] of this.storage) ids[index] = id;
-    } else ids.set(this.storage);
-    return ids;
-  }
-
-  exportSnapshot(): ScenePageSnapshot {
-    return {
-      ...this.coords,
-      nonEmptyCount: this.nonEmptyCount,
-      palette: this.palette.slice(),
-      stateIds: this.#denseStateIds(),
-      ...(this.entities && {
-        entities: [...this.entities].map(([index, bytes]) => ({ index, bytes: new Uint8Array(bytes) })),
-      }),
-    };
-  }
-}
-
-function checkLocalIndex(index: number): void {
-  if (!Number.isInteger(index) || index < 0 || index >= SCENE_PAGE_VOLUME) throw new RangeError("Invalid scene page index");
-}
-
-export function readonlyScenePage(page: ScenePage, check: () => void): ReadonlyScenePage {
-  return Object.freeze({
-    get px() { check(); return page.coords.px; },
-    get py() { check(); return page.coords.py; },
-    get pz() { check(); return page.coords.pz; },
-    get nonEmptyCount() { check(); return page.nonEmptyCount; },
-    get paletteSize() { check(); return page.palette.length; },
-    stateIdAt(index: number) {
-      check();
-      checkLocalIndex(index);
-      return page.stateIdAt(index);
-    },
-    stateForId(id: number) {
-      check();
-      return page.palette[id - 1];
-    },
-    blockAt(index: number) {
-      check();
-      checkLocalIndex(index);
-      return page.blockAt(index);
-    },
-    exportSnapshot() {
-      check();
-      return page.exportSnapshot();
-    },
-  });
-}
-
 /** Mutable owner of the page index. Consumers read through a revision-bound handle. */
 export class ScenePageIndex {
   #pages = new PageAxis<PageAxis<PageAxis<ScenePage>>>();
@@ -286,10 +78,16 @@ export class ScenePageIndex {
 
   constructor(source: ScenePageSource, token: SceneQueryRevision) {
     this.#token = Object.freeze({ ...token });
-    source.forEachBlock(({ x, y, z, state, entity }) => {
-      if (!validCoordinates(x, y, z)) throw new RangeError("Scene coordinates must be safe integers");
-      this.#write(x, y, z, state === AIR ? undefined : state, entity);
-    });
+    let accepting = true;
+    try {
+      source.forEachBlock(({ x, y, z, state, entity }) => {
+        if (!accepting) return;
+        if (!validCoordinates(x, y, z)) throw new RangeError("Scene coordinates must be safe integers");
+        this.#write(x, y, z, state === AIR ? undefined : state, entity);
+      });
+    } finally {
+      accepting = false;
+    }
     for (const page of this.#allPages()) page.compact();
   }
 
@@ -387,22 +185,15 @@ export class ScenePageIndex {
   }
 
   memoryUsage(): ScenePageMemoryUsage {
-    let uniformPages = 0;
-    let sparsePages = 0;
-    let uint8Pages = 0;
-    let uint16Pages = 0;
+    const pages = { uniform: 0, sparse: 0, uint8: 0, uint16: 0 };
     let stateBytes = 0;
     let entityBytes = 0;
-    for (const { storage, entities } of this.#allPages()) {
-      if (storage === undefined) uniformPages++;
-      else if (storage instanceof Map) sparsePages++;
-      else {
-        if (storage instanceof Uint8Array) uint8Pages++;
-        else uint16Pages++;
-        stateBytes += storage.byteLength;
-      }
-      if (entities) for (const bytes of entities.values()) entityBytes += bytes.byteLength;
+    for (const page of this.#allPages()) {
+      pages[page.storageKind]++;
+      stateBytes += page.stateBytes;
+      entityBytes += page.entityBytes;
     }
+    const { uniform: uniformPages, sparse: sparsePages, uint8: uint8Pages, uint16: uint16Pages } = pages;
     return { pageCount: uniformPages + sparsePages + uint8Pages + uint16Pages,
       uniformPages, sparsePages, uint8Pages, uint16Pages, stateBytes, entityBytes, typedArrayBytes: stateBytes + entityBytes };
   }

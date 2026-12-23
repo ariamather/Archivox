@@ -6,7 +6,7 @@ import { Worker } from "node:worker_threads";
 import { choice } from "../../packages/core/src/workflowGeometry.ts";
 import { inspectBuild, structureFingerprint } from "./pipeline.mjs";
 import { boundedInteger, loadRecipe, loadResources, readDelivery, readInspection, readSeeds, readTargets } from "./recipe.mjs";
-import { exportBuilds, openBuild } from "./exports.mjs";
+import { blueprintFormats, exportBuilds, openBuild, recoverBuild } from "./exports.mjs";
 import { publishDirectory } from "./output.mjs";
 import { searchMaterials } from "./resources.mjs";
 import { readInspectionStage } from "./workflow-stages.mjs";
@@ -15,8 +15,12 @@ const usage = `voxel draw|build <recipe.json | stage.js ...> --out DIR [--size W
 voxel inspect <seed-dir | file.voxelproj> [--targets targets.json] [--out report.json] [--mods DIR]
 voxel materials [--query TEXT] [--view writable|resources] [--offset N] [--limit N] [--client-jar FILE] [--mods DIR]
 voxel render <seed-dir | file.voxelproj> --out DIR [--clip-y Y,Y] [--client-jar FILE] [--mods DIR]
-voxel export <flat-world | litematic | schem | nbt | voxelproj> <seed-dir | file.voxelproj> ... --out PATH
-Example: pnpm voxel inspect examples/shell.voxelproj`;
+voxel export <schem | litematic | nbt | mcpack> <seed-dir | file.voxelproj> --out FILE [--box tight|declared] [--air skip|clear]
+voxel export flat-world <file.voxelsite> --out PATH [--title NAME] [--seed N]
+voxel export flat-world <seed-dir | file.voxelproj> ... --out PATH [--preset auto|raised63|classic]
+voxel export voxelproj <seed-dir | file.voxelproj> --out FILE [--mode full|current]
+voxel recover-project <seed-dir | file.voxelproj> --out FILE.voxelproj
+Run any subcommand with --help or see README.md for usage and export options.`;
 const json = data => JSON.stringify(data, null, 2) + "\n";
 const strings = keys => Object.fromEntries(keys.map(key => [key, { type: "string" }]));
 const help = { type: "boolean", short: "h" };
@@ -56,13 +60,16 @@ function renderLane(options) {
   };
 }
 
-function runSeed(data) {
+async function runSeed(data, signal) {
+  signal.throwIfAborted();
+  const worker = new Worker(new URL("./seed-worker.mjs", import.meta.url), { workerData: data });
+  const abort = () => worker.postMessage(null);
   return new Promise((resolve, reject) => {
-    const worker = new Worker(new URL("./seed-worker.mjs", import.meta.url), { workerData: data });
     worker.once("message", resolve);
     worker.once("error", reject);
     worker.once("exit", code => reject(new Error("Seed worker exited before replying (" + code + ").")));
-  });
+    signal.addEventListener("abort", abort, { once: true });
+  }).finally(() => signal.removeEventListener("abort", abort));
 }
 
 async function draw(command, inputs, options) {
@@ -83,16 +90,19 @@ async function draw(command, inputs, options) {
     const renderer = renderLane(options);
     try {
       while (cursor < seeds.length) {
+        options.signal.throwIfAborted();
         const index = cursor++;
         const seed = seeds[index];
         const name = "seed-" + seed;
         await publishDirectory(join(out, name), async directory => {
           try {
             const { scene, ...summary } = await runSeed({ recipe, seed, resources, limits: { timeoutMs, batchTimeoutMs },
-              directory, render: options.render });
+              directory, render: options.render }, options.signal);
             if (scene) await renderer.render(scene, join(directory, "views"));
+            options.signal.throwIfAborted();
             results[index] = { seed, path: name, ...summary };
           } catch (error) {
+            options.signal.throwIfAborted();
             results[index] = { seed, path: name, status: "failed", error: error.message };
             await writeFile(join(directory, "error.json"), json(results[index]));
           }
@@ -100,25 +110,43 @@ async function draw(command, inputs, options) {
       }
     } finally { await renderer.close(); }
   }
-  await Promise.all(Array.from({ length: Math.min(jobs, seeds.length) }, next));
+  const lanes = await Promise.allSettled(Array.from({ length: Math.min(jobs, seeds.length) }, next));
+  for (const lane of lanes) if (lane.status === "rejected") throw lane.reason;
   await writeFile(join(out, "batch.json"), json(results));
   console.log(json(results).trimEnd());
   if (results.some(row => row.status !== "passed")) process.exitCode = 1;
 }
 
-async function main() {
+async function main(signal) {
   if (process.argv[2] === "materials") return materials(process.argv.slice(3));
   const { values, positionals: [command, ...inputs] } = parseArgs({ allowPositionals: true, options: {
-    ...strings(["out", "seed", "seeds", "size", "jobs", "mods", "client-jar", "clip-y", "title", "preset", "timeout-ms", "batch-timeout-ms", "targets"]),
+    ...strings(["out", "seed", "seeds", "size", "jobs", "mods", "client-jar", "clip-y", "title", "preset", "timeout-ms", "batch-timeout-ms", "targets", "mode", "box", "air"]),
     render: { type: "boolean" }, help,
   } });
   if (values.help || !command) { console.log(usage); return; }
   if (values.targets !== undefined && command !== "inspect") throw new Error("--targets applies to inspect. Set delivery in a build recipe.");
   if (command !== "inspect" && !values.out) throw new Error("--out is required");
-  if (command === "draw" || command === "build") return draw(command, inputs, values);
-  if (command === "export") return exportBuilds(inputs[0], inputs.slice(1), values.out, values);
+  if (values.mode !== undefined && (command !== "export" || inputs[0] !== "voxelproj")) throw new Error("--mode applies to voxelproj export");
+  if (values.mode !== undefined) choice(values.mode, "mode", ["full", "current"]);
+  if (values.preset !== undefined && (command !== "export" || inputs[0] !== "flat-world")) throw new Error("--preset applies to flat-world export");
+  if ((values.box !== undefined || values.air !== undefined) && (command !== "export" || !blueprintFormats.includes(inputs[0]))) {
+    throw new Error("--box and --air apply to blueprint export");
+  }
+  const options = { ...values, signal };
+  if (command === "draw" || command === "build") return draw(command, inputs, options);
+  if (command === "export") {
+    const receipt = await exportBuilds(inputs[0], inputs.slice(1), values.out, options);
+    if (values.mode === "current") console.error(json({ omitted: receipt.omissions }).trimEnd());
+    if (blueprintFormats.includes(inputs[0])) {
+      for (const warning of receipt.warnings) console.error(warning);
+      if (receipt.command) console.error(receipt.command);
+      if (inputs[0] === "nbt" && receipt.offset.some(Boolean)) console.error("Placement offset (X Y Z)", receipt.offset.join(" "));
+    }
+    return;
+  }
+  if (command === "recover-project" && inputs.length === 1) return recoverBuild(inputs[0], values.out, options);
   if (!["inspect", "render"].includes(command) || inputs.length !== 1) throw new Error(usage);
-  const { project, blocks, scene, previous, candidateId, projectFileHash } = await openBuild(inputs[0]);
+  const { project, blocks, scene, previous, candidateId, projectFileHash } = await openBuild(inputs[0], options);
   if (command === "render") {
     const renderer = renderLane(values);
     try { await renderer.render({ size: project.size, blocks }, values.out); }
@@ -143,4 +171,15 @@ async function main() {
   if (!report.verdict.eligible) process.exitCode = 1;
 }
 
-main().catch(error => { console.error(error.message); process.exitCode = 1; });
+const controller = new AbortController();
+const interrupt = () => controller.abort(new Error("Operation aborted"));
+process.once("SIGINT", interrupt);
+process.once("SIGTERM", interrupt);
+main(controller.signal).catch(error => {
+  const code = controller.signal.aborted ? "CANCELLED" : error.code;
+  console.error(code && !error.message.startsWith(code) ? code + ": " + error.message : error.message);
+  process.exitCode = 1;
+}).finally(() => {
+  process.removeListener("SIGINT", interrupt);
+  process.removeListener("SIGTERM", interrupt);
+});

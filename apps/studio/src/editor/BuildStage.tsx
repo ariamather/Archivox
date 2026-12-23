@@ -89,7 +89,7 @@ export function BuildStage({ project, editor, scene, materials, overlays, layout
               tour={{ route: settings.route, waypoints: settings.waypoints,
                 onWaypointsChange: editingDisabled ? undefined : waypoints => updateInspection({ ...settings, waypoints }),
                 onWalkUse: circuit.useWalkCell, onWalkStep: circuit.walkOver }}
-              onExportMedia={toolsDisabled ? undefined : exportMedia}
+              onExportMedia={exportMedia} mediaToolsDisabled={toolsDisabled}
               interaction={{
                 tool, selected: selectedPosition, selection: viewSelection,
                 disabled: canvasEditDisabled, resolveSmartCells: smartComponentCells, onSelectionChange: applyViewportSelection,
@@ -176,7 +176,7 @@ function BuildDetails({ project, editor, materials, overlays, visible: detailsVi
 
       {selectedBounds && <section className="panel-section area-section"><h2>{selectedPart?.name ?? "建筑选区"}</h2>
         <p className="subtle">X {selectedBounds.minX}–{selectedBounds.maxX} · Z {selectedBounds.minZ}–{selectedBounds.maxZ}</p>
-        {marked ? <p className="subtle">Y {region?.min.y}–{region?.max.y}{mask ? ` · 已标记 ${mask.size} 格` : ""}</p> : <label className="region-height">从 Y {layer} 到 Y<input aria-label="选区结束层" disabled={freeView} type="number" min={0} max={project.size.height - 1} value={endLayer ?? layer} onChange={event => changeEndLayer(event.target.valueAsNumber)} /></label>}
+        {marked ? <p className="subtle">Y {region?.min.y}–{region?.max.y}{mask ? ` · 已标记 ${mask.size} 格` : ""}</p> : <label className="region-height">从 Y {layer} 到 Y<input aria-label="选区结束层" disabled={freeView} type="number" min={0} max={editor.view.maxLayer} value={endLayer ?? layer} onChange={event => changeEndLayer(event.target.valueAsNumber)} /></label>}
         <button type="button" title={mask && !selectedPart ? "命名部件使用矩形范围" : undefined} onClick={() => presentDialog("part", selectedPart?.name)} disabled={editingDisabled || !!mask && !selectedPart}>{selectedPart ? "重命名部件" : "命名部件"}</button>
         {selectedPart && <button type="button" data-perf-edit="removePart" disabled={editingDisabled} onClick={() => removePart(selectedPart)}>解除命名</button>}
         <button type="button" data-perf-edit={perf && "fill"} onClick={fillArea} disabled={editingDisabled}>用{materialName(brush)}填充</button>
@@ -233,15 +233,19 @@ function BuildDetails({ project, editor, materials, overlays, visible: detailsVi
 function BuildTools({ project, editor, presentDialog }:
   Pick<Props, "project" | "editor"> & { presentDialog: Controls["presentDialog"] }) {
   const { editingDisabled } = editor;
-  const { mode: view, layer, ghost, tool, freeView, clip } = editor.view;
+  const { mode: view, layer, maxLayer, ghost, tool, freeView, clip } = editor.view;
+  const atTop = layer === project.size.height - 1 && maxLayer > layer;
   const { changeLayer, changeView, setGhost, chooseTool, setClip, undo, redo } = editor.actions;
   return <div className="editor-overlays">
     {view === "plan" && <div className="layer-control">
       <label htmlFor="layer-range">建筑层</label>
       <button type="button" className="layer-step" aria-label="上一层（较低）" onClick={() => changeLayer(layer - 1)} disabled={layer === 0}>−</button>
-      <input id="layer-range" type="range" min={0} max={project.size.height - 1} value={layer} onChange={(event) => changeLayer(Number(event.target.value))} />
-      <button type="button" className="layer-step" aria-label="下一层（较高）" onClick={() => changeLayer(layer + 1)} disabled={layer === project.size.height - 1}>+</button>
-      <input aria-label="建筑层坐标" type="number" min={0} max={project.size.height - 1} value={layer} onChange={(event) => changeLayer(event.target.valueAsNumber)} />
+      <input id="layer-range" type="range" min={0} max={Math.max(layer, project.size.height - 1)} value={layer} onChange={(event) => changeLayer(Number(event.target.value))} />
+      <button type="button" className="layer-step" aria-label="下一层（较高）"
+        data-preview={atTop ? `预览 Y = ${maxLayer}，放置方块后才扩展工程` : undefined}
+        onClick={() => changeLayer(layer + 1)} disabled={layer === maxLayer}>{atTop ? "+1 层" : "+"}</button>
+      {layer === project.size.height && <span className="virtual-layer">预览层</span>}
+      <input aria-label="建筑层坐标" type="number" min={0} max={Math.max(layer, project.size.height - 1)} value={layer} onChange={(event) => changeLayer(event.target.valueAsNumber)} />
       <label className="ghost"><input type="checkbox" checked={ghost} onChange={(event) => setGhost(event.target.checked)} />下层</label>
     </div>}
     <div className="canvas-toolbar" role="group" aria-label="画布操作">

@@ -1,30 +1,37 @@
-const SECTOR = 4096;
+import type { RegionFile } from "./sink.ts";
 
-export interface ChunkRecord { cx: number; cz: number; compressed: Uint8Array }
+const sector = 4096;
 
-export function regionBytes(records: readonly ChunkRecord[], timestamp: number) {
-  const header = new Uint8Array(2 * SECTOR);
-  const table = new DataView(header.buffer);
-  let nextSector = 2;
-  const offsets: number[] = [];
-  for (const { cx, cz, compressed } of records) {
-    const rx = Math.floor(cx / 32), rz = Math.floor(cz / 32);
-    const slot = (cx - rx * 32) + (cz - rz * 32) * 32;
-    const sectors = Math.ceil((5 + compressed.length) / SECTOR);
-    if (sectors > 255) throw new Error(`Chunk (${cx}, ${cz}) needs ${sectors} sectors; Anvil limit is 255`);
-    table.setUint32(slot * 4, nextSector * 256 + sectors);
-    table.setUint32(SECTOR + slot * 4, timestamp);
-    offsets.push(nextSector * SECTOR);
-    nextSector += sectors;
+export function sectorCount(bytes: number) {
+  const count = Math.ceil((bytes + 5) / sector);
+  if (count > 255) throw new Error("Anvil limit is 255 sectors, needed " + count);
+  return count;
+}
+
+export class Region {
+  readonly file: RegionFile;
+  readonly #header = new Uint8Array(2 * sector);
+  #next = 2;
+  constructor(file: RegionFile) { this.file = file; }
+
+  reserve() { return this.file.write(0, this.#header.slice()); }
+
+  async append(slot: number, compressed: Uint8Array) {
+    const count = sectorCount(compressed.length);
+    const bytes = new Uint8Array(count * sector);
+    new DataView(bytes.buffer).setUint32(0, compressed.length + 1);
+    bytes[4] = 2;
+    bytes.set(compressed, 5);
+    await this.file.write(this.#next * sector, bytes);
+    const table = new DataView(this.#header.buffer);
+    table.setUint32(slot * 4, this.#next * 256 + count);
+    // Keep generated regions reproducible. Wall time belongs to the receipt.
+    table.setUint32(sector + slot * 4, 1);
+    this.#next += count;
   }
-  const region = new Uint8Array(nextSector * SECTOR);
-  const view = new DataView(region.buffer);
-  region.set(header);
-  records.forEach(({ compressed }, i) => {
-    const start = offsets[i];
-    view.setUint32(start, compressed.length + 1);
-    region[start + 4] = 2;
-    region.set(compressed, start + 5);
-  });
-  return region;
+
+  async finish() {
+    try { await this.file.write(0, this.#header); }
+    finally { await this.file.close(); }
+  }
 }

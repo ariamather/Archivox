@@ -8,13 +8,16 @@ import { workflowHumanApproval, workflowRunScope,
   type WorkflowCommand, type WorkflowCommitNode, type WorkflowNodeId } from "../../../packages/core/src/workflow.ts";
 import { readWorkflowGraph, workflowInstanceFor, workflowShellSource } from "../../../packages/core/src/workflowGraph.ts";
 import { withBuildContext, type BuildContext } from "./buildContext.ts";
-import { ProjectConflictError, ProjectWriteUnconfirmedError } from "./projectWriteSet.ts";
+import { ProjectConflictError, ProjectOperationReuseError, ProjectWriteUnconfirmedError } from "./projectWriteSet.ts";
 import { fields, integer, string, strings } from "./workflowArtifacts.ts";
-import { WorkflowInputError, workflowInputErrorDetails } from "./workflowEndpoint.ts";
+import { WorkflowInputError, WorkflowStorageError, workflowInputErrorDetails } from "./workflowEndpoint.ts";
 import { workflowConstructionBaseline } from "./workflowConstructionBaseline.ts";
 import { executeWorkflowNode, exteriorProgramJob, getCandidate, validateAuthoredInput } from "./workflowExecution.ts";
-import { commitWorkflowExecution, executionReceipt, workflowConflict, workflowMarker, type ExecutionRow, type PersistentWorkflowHost,
-  type ExecutionReceipt, type WorkflowAttempt, type WorkflowProject } from "./workflowExecutionStorage.ts";
+import { commitWorkflowExecution, type WorkflowExecutionWriteScope } from "./projectStore/workflowWrites.ts";
+import {
+  executionReceipt, verifyWorkflowHost, workflowConflict, workflowMarker, type ExecutionRow,
+  type PersistentWorkflowHost, type ExecutionReceipt, type WorkflowAttempt, type WorkflowProject,
+} from "./workflowExecutionStorage.ts";
 import { recordWorkflowGuidance } from "./workflowGuidanceBinding.ts";
 import { reduceWorkflowRun, requireShellApproval, workflowRollbackNodes,
   type WorkflowRunCommand, type WorkflowTransitionContext } from "./workflowRunState.ts";
@@ -27,14 +30,15 @@ import { workflowReviewBuildRoute } from "./workflowServiceRouting.ts";
 import { assertWorkflowPlanningRestart, requireWorkflowLayoutRepair, workflowRepairAuthority, type WorkflowRepairAuthority } from "./workflowLayoutRepairPolicy.ts";
 import { mergeScope, workflowAffectedNodes } from "./workflowRunInvalidation.ts";
 import { verifyReplicationReviewCandidate } from "./workflowReplicationServiceView.ts";
-import { readReplicationAuthority } from "./workflowReplicationServiceStorage.ts";
 import { replicationReinspectionReason } from "./workflowReplicationProgress.ts";
 import { requireReplicationRepairPartScope } from "./workflowReplicationAutomaticRepair.ts";
 import { pendingInspection } from "./workflowRunReview.ts";
 import { assertFreePlotScope } from "./workflowFreePlot.ts";
 import { workflowNodeContract } from "./workflowNodeContract.ts";
+import { SceneToolCapacityError } from "./sceneToolRead.ts";
 import { boundedWorkflowMessage } from "./workflowStepRecovery.ts";
 import type { ReplicationAuthority } from "./workflowReplicationContract.ts";
+import { projectWorkflowReviewHistory, type WorkflowHistoryRead } from "./workflowHistoryRead.ts";
 import { author, validateReviewApprovalFields, currentInspection, inspectionResourcesMatch, prepareApproval, prepareAutomaticLayoutApproval,
   readVerdict, rollbackScene, stageLayoutApproval,
   stageWorkflowScene, type copyExecution, type PreparedStep, type StageStep } from "./workflowServiceScene.ts";
@@ -58,6 +62,7 @@ export interface WorkflowStepContext {
   execution: Execution;
   marker: string;
   signal?: AbortSignal;
+  readHistory: WorkflowHistoryRead;
   currentAttempt?: WorkflowAttempt;
   replication: boolean;
   interior: boolean;
@@ -82,6 +87,8 @@ export interface WorkflowExecuteContext extends WorkflowStepContext {
   replayFinal: () => Promise<StepResult | undefined>;
   replayFinalAfterConflict: () => Promise<StepResult>;
   verify: () => void;
+  scope: WorkflowExecutionWriteScope;
+  readClaim: () => Promise<ExecutionRow | undefined>;
 }
 
 export async function requireReplicationRetryBindings(row: ExecutionRow, nodeId: WorkflowNodeId, generation: number,
@@ -202,27 +209,11 @@ export async function applyInspectionWaiver(env: WorkflowStepContext, stage: Sta
 }
 
 export async function applyExecute(env: WorkflowExecuteContext, stage: StageStep, stageBase: BaseCommand) {
-  const { host, context, history, overlay, project, row, execution, marker, replication, authority, signal,
-    preflight, finish, startId, digest, resume, getStartOrigin, operation, verify, replayFinal, replayFinalAfterConflict } = env;
-  const { nodeId, input, caller } = stage;
-  const instance = workflowInstanceFor(row.run.graph, nodeId);
-  if (replication && instance.typeId === "brief") await lockedReference(await authority());
-  let executionInput = input;
-  if (Object.hasOwn(input, "previewId")) {
-    if (instance.typeId !== "build" || instance.config.phase !== "exterior" ||
-        !replication || project.summary.workflowMode !== "strict_replication" || !stage.owner) {
-      throw new Error("A preview job requires the originating agent connection and an active strict exterior construction stage.");
-    }
-    fields(input, ["previewId", "partId", "guideId"]);
-    const { readStrictProgramPreview } = await import("./agentEditCandidates.ts");
-    const target = { partId: string(input.partId, "partId"), guideId: string(input.guideId, "guideId") };
-    const draft = await readStrictProgramPreview(context, { owner: stage.owner, windowId: stage.windowId, caller },
-      string(input.previewId, "previewId", 80), { runId: row.run.runId, nodeId, runVersion: stage.version }, target);
-    verify();
-    if (!draft) throw new Error("The program preview has expired or does not belong to this agent connection.");
-    executionInput = exteriorProgramJob(row.run, nodeId, draft);
-  }
+  const { host, context, history, overlay, project, row, execution, marker, signal,
+    preflight, finish, startId, digest, resume, getStartOrigin, operation, verify, replayFinal, replayFinalAfterConflict, scope } = env;
+  const { nodeId, caller } = stage;
   let from = row;
+  const executionInput = await authorizedExecutionInput(env, stage).catch(settleRevoked);
   let authored: Awaited<ReturnType<typeof validateAuthoredInput>> | undefined;
   if (!resume) {
     let started: ExecutionRow;
@@ -234,44 +225,86 @@ export async function applyExecute(env: WorkflowExecuteContext, stage: StageStep
     started.execution = { ...execution, attempt: { nodeId, operation, caller } };
     const receipt = executionReceipt(startId, digest, started.run);
     if (getStartOrigin) receipt.start = await getStartOrigin();
-    await recordWorkflowGuidance(started, receipt, row, nodeId);
+    await recordWorkflowGuidance(started, receipt, row, nodeId, undefined, scope);
     const committed = await commitWorkflowExecution(host, context, project, row, started,
-      receipt, undefined, signal);
+      receipt, undefined, signal, false, undefined, undefined, false, scope).catch(settleRevoked);
     if (!committed) return replayFinalAfterConflict();
     from = started;
   }
   const command = { ...stageBase, expectedRunVersion: from.run.runVersion };
-  const failed = async (error: unknown) => {
+  async function failed(error: unknown, claimed = from) {
     overlay.discard();
-    const prepared = failedExecution(command, error, signal);
-    const result = await finish(from, prepared, execution);
-    signal?.throwIfAborted();
+    const prepared = failedExecution({ ...stageBase, expectedRunVersion: claimed.run.runVersion }, error, signal);
+    const result = await finish(claimed, prepared, execution);
+    verify();
     return result;
-  };
+  }
+  async function settleRevoked(error: unknown): Promise<never> {
+    if (requestRevoked(verify)) {
+      const claimed = await env.readClaim();
+      if (claimed) await failed(error, claimed);
+    }
+    throw error;
+  }
   let prepared: PreparedStep;
   try {
+    verify();
     const { artifact, state } = await executeWorkflowNode(host, context, history, from.run, nodeId, executionInput, signal, authored);
     const patch = state && stageWorkflowScene(overlay, context, nodeId, marker, state, [], author(caller));
     prepared = { command: { ...command, action: "submit", artifact }, patch };
   } catch (error) {
+    if (requestRevoked(verify)) return settleRevoked(error);
     if (isUncommittedWorkflowError(error)) throw error;
     return failed(error);
   }
-  verify();
   try {
+    verify();
     return await finish(from, prepared, execution, signal);
   } catch (error) {
+    if (requestRevoked(verify)) return settleRevoked(error);
     if (isUncommittedWorkflowError(error)) throw error;
     const committed = await replayFinal();
-    if (committed) throw error;
+    if (committed) return committed;
     return failed(error);
   }
+}
+
+async function authorizedExecutionInput(env: WorkflowExecuteContext, stage: StageStep) {
+  const { replication, authority, context, project, row, verify } = env;
+  const { nodeId, input, caller } = stage;
+  const instance = workflowInstanceFor(row.run.graph, nodeId);
+  if (replication && instance.typeId === "brief") await lockedReference(await authority());
+  verify();
+  if (!Object.hasOwn(input, "previewId")) return input;
+  if (instance.typeId !== "build" || instance.config.phase !== "exterior" ||
+      !replication || project.summary.workflowMode !== "strict_replication" || !stage.owner) {
+    throw new Error("A preview job requires the originating agent connection and an active strict exterior construction stage.");
+  }
+  fields(input, ["previewId", "partId", "guideId"]);
+  const { readStrictProgramPreview } = await import("./agentEditCandidates.ts");
+  const target = { partId: string(input.partId, "partId"), guideId: string(input.guideId, "guideId") };
+  const draft = await readStrictProgramPreview(context, { owner: stage.owner, windowId: stage.windowId, caller },
+    string(input.previewId, "previewId", 80), { runId: row.run.runId, nodeId, runVersion: stage.version }, target);
+  verify();
+  if (!draft) throw new Error("The program preview has expired or does not belong to this agent connection.");
+  return exteriorProgramJob(row.run, nodeId, draft);
+}
+
+function requestRevoked(verify: () => void) {
+  try { verify(); return false; }
+  catch { return true; }
 }
 
 function failedExecution(base: BaseCommand, error: unknown, signal?: AbortSignal): PreparedStep {
   const message = error instanceof Error ? error.message : "Workflow attempt failed.";
   const command = { ...base, action: "fail" as const, error: boundedWorkflowMessage(message, 1024) };
-  if (signal?.aborted) return { command };
+  if (signal?.aborted || error instanceof DOMException && error.name === "AbortError") return { command };
+  if (error instanceof WorkflowStorageError) return { command, storageFailure: error.failure };
+  if (error instanceof SceneToolCapacityError) {
+    const { tool, metric, actual, limit } = error;
+    return { command, storageFailure: { code: "tool_capacity", message: boundedWorkflowMessage(message, 4096),
+      details: { stage: "execution", store: "scene", tool, metric, actual, limit } } };
+  }
   return { command, inputError: { code: "invalid_workflow_input", message: boundedWorkflowMessage(message, 4096),
     details: workflowInputErrorDetails(error) } };
 }
@@ -290,7 +323,7 @@ async function prepareExecutionStart(env: WorkflowExecuteContext, base: BaseComm
 
 export function authoredInputError(error: unknown, row: ExecutionRow, nodeId: string, context: BuildContext,
   history: SceneHistory, analysis?: WorkflowGraphAnalysis) {
-  if (isUncommittedWorkflowError(error)) throw error;
+  if (isUncommittedWorkflowError(error) || error instanceof WorkflowStorageError) throw error;
   const { exampleInput } = workflowNodeContract(nodeId, row.run, () => history.workflowState(), { start: context.writeRange?.min,
     analysis, baseline: { marker: row.run.baseMarker, generation: context.revision } });
   return new WorkflowInputError(authoredInputMessage(error), exampleInput, workflowInputErrorDetails(error));
@@ -308,7 +341,7 @@ function verifyExecutionPlot({ row, analysis, context }: WorkflowStepContext, no
 }
 
 function isUncommittedWorkflowError(error: unknown) {
-  return error instanceof ProjectConflictError || isWorkflowOperationalError(error);
+  return error instanceof ProjectConflictError || error instanceof ProjectOperationReuseError || isWorkflowOperationalError(error);
 }
 
 function isWorkflowOperationalError(error: unknown) {
@@ -372,9 +405,10 @@ async function currentReplicationInspectionIssue(env: WorkflowStepContext, nodeI
 }
 
 async function rerunReplicationInspection(env: WorkflowStepContext, stage: ReviewStage, base: BaseCommand) {
-  const { row, project, history, execution, signal, finish } = env;
+  const { row, project, history, readHistory, execution, signal, finish } = env;
   fields(stage.input, []);
-  verifyReplicationReviewCandidate(row, project, history);
+  const projected = await projectWorkflowReviewHistory(row, history, project.generation, readHistory, stage.nodeId);
+  verifyReplicationReviewCandidate(row, project, projected);
   if (!await currentReplicationInspectionIssue(env, stage.nodeId)) {
     throw new Error("The current G2 report does not require same-candidate reinspection.");
   }
@@ -446,14 +480,15 @@ async function rerunStage(env: WorkflowStepContext, stage: ReviewStage, stageBas
 }
 
 async function commitRestart(env: WorkflowStepContext, command: WorkflowRunCommand & { nodeId: WorkflowNodeId; action: "rollback" | "rerun" }) {
-  const { currentAttempt, row, context, history, overlay, marker, step, abortAttempt, execution, signal, finish } = env;
+  const { currentAttempt, row, context, history, overlay, marker, step, abortAttempt, execution, signal, finish, host } = env;
   const target = command.nodeId;
   const rollback = command.action === "rollback";
   const affected = (rollback ? workflowRollbackNodes : workflowAffectedNodes)(row.run, target, env.analysis);
   if (currentAttempt && !affected.has(currentAttempt.nodeId) && currentAttempt.nodeId !== target) {
     throw new Error("Settle the current workflow attempt first.");
   }
-  const scene = rollback ? rollbackScene(context, history, overlay, row, target, marker, step.caller) : {};
+  const scene = rollback ? await rollbackScene(context, history, overlay, row, target, marker, step.caller, env.readHistory,
+    () => verifyWorkflowHost(host, context, signal), signal) : {};
   const result = await finish(row, { command, ...scene }, execution, signal);
   if (currentAttempt) abortAttempt(currentAttempt.operation);
   return result;

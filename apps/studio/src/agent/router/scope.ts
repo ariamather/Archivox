@@ -60,8 +60,9 @@ export function bindCall(host: BindingHost, source: string | PairedRelay, intent
   function transferred() {
     if (!transfer) return false;
     signal?.throwIfAborted();
-    const { target, connection } = transfer;
-    if (connection.binding.projectId !== target || connection.binding.session === session) {
+    const { target, connection, adoptedSession } = transfer;
+    if (workspace.relayHandoff.active !== connection || !adoptedSession || adoptedSession === session ||
+        connection.binding.projectId !== target || connection.binding.session !== adoptedSession) {
       throw new Error("工程已切换，请重新读取。");
     }
     return true;

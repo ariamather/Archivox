@@ -1,5 +1,6 @@
 import { blockFaceColor } from "./blockColors.ts";
 import type { SceneBlock } from "../../../packages/core/src/index";
+import type { PlotSize } from "../../../packages/agent-tools/src/planGrowth.ts";
 
 export type Size = { width: number; height: number; length: number };
 
@@ -24,6 +25,11 @@ export function material(state: string): { name: string; color: string } {
 }
 
 export const demoSize: Size = { width: 19, height: 12, length: 17 };
+
+export function newProjectSize(): PlotSize {
+  return { width: 100, height: 100, length: 100 };
+}
+
 export function cabin(): SceneBlock[] {
   const blocks = new Map<string, SceneBlock>();
   const set = (x: number, y: number, z: number, state: string) => blocks.set(`${x},${y},${z}`, { x, y, z, state });

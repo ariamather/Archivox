@@ -620,6 +620,10 @@ fn inspection_valid(value: &Value) -> Validation {
     check(value).ok_or_else(|| "工程包中的导览或备料记录无效。".into())
 }
 
+pub(super) fn validate_reference_assets(value: &Value) -> Validation {
+    project_references::validate(value)
+}
+
 pub(super) fn validate_payload(payload: &Value) -> Validation {
     if !fields(payload, &["id", "kind", "value"], &[]) || !is_id(&payload["id"], 512) {
         return invalid("payload");

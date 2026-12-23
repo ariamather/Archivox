@@ -1,19 +1,18 @@
 import { editError } from "../../../../packages/agent-tools/src/edit-transaction.ts";
-import { libraryStorage } from "../libraryStorage.ts";
-import type { ProjectHead, ActiveWorkflowGuard } from "../projectPersistenceProtocol.ts";
+import type { ActiveWorkflowGuard } from "../projectPersistenceProtocol.ts";
+import { sameProjectGuard, type ProjectHead } from "../projectStore/records.ts";
+import type { ProjectLiveScope } from "../projectStore/scope.ts";
+import { getProjectStorageOperations } from "../projectStore/binding.ts";
 import { matchesActiveHead } from "../project/confirmedHead.ts";
 
-/** The stage validated the active guard and recorded its atomic row version, including for an archived run. */
+/** Verify the selected head and the exact run identity or inactive slot captured at staging. */
 export async function verifyPreviewHead(head: ProjectHead, expected: ActiveWorkflowGuard | null | undefined,
-  stagedVersion: number | undefined, opId: string) {
-  const storage = libraryStorage();
-  const stamp = await storage.readWorkflowReadStamp(head.id);
-  if (!matchesActiveHead(stamp?.head, head)) throw editError("stale_guards", "The saved project changed. Prepare a fresh preview.");
-  if (expected === undefined || stamp?.runVersion === stagedVersion) return;
-  // A free preview remains valid across a replacement that has also been archived.
-  if (expected === null) {
-    const { current, activeWorkflow } = await storage.guardedReceipt(head.id, opId);
-    if (matchesActiveHead(current, head) && (!activeWorkflow || activeWorkflow.archived)) return;
+  scope: ProjectLiveScope) {
+  const storage = await getProjectStorageOperations();
+  const facts = expected !== undefined ? await storage.readFacts(head.id, scope) : { head: await storage.readHead(head.id, scope), activeWorkflow: null };
+  if (!matchesActiveHead(facts.head, head)) throw editError("stale_guards", "The saved project changed. Prepare a fresh preview.");
+  const guard = facts.activeWorkflow?.archived ? null : facts.activeWorkflow;
+  if (expected !== undefined && !sameProjectGuard(expected, guard)) {
+    throw editError("stale_guards", "The project or workflow changed. Read workflow.get and prepare a fresh preview.");
   }
-  throw editError("stale_guards", "The project or workflow changed. Read workflow.get and prepare a fresh preview.");
 }

@@ -1,10 +1,15 @@
+import { EditOperationError } from "../../../packages/agent-tools/src/edit-transaction.ts";
+import { isPlainWorkflowRecord } from "../../../packages/core/src/workflowGeometry.ts";
 import type { ReadPin } from "./agent/router/readBinding.ts";
 import type { SceneBlock } from "../../../packages/core/src/index.ts";
 import type { WorkflowView } from "../../../packages/core/src/workflow.ts";
 import { PortalValidationError, type PortalValidationDetails } from "../../../packages/core/src/workflowPortalValidation.ts";
 import type { BlockPreviewResource } from "../../../packages/mod-resources/src/models.ts";
 import type { BuildContext } from "./buildContext.ts";
-import type { AgentOperationResult } from "./storage.ts";
+import type { AgentOperationResult } from "./projectStore/agentWrites.ts";
+import type { AgentAuthority } from "./agentOperations.ts";
+import type { WorkflowServiceRoute } from "./projectStore/workflowWrites.ts";
+import type { ProjectHead } from "./projectStore/records.ts";
 import { WorkflowCompileError, type WorkflowCompileDiagnostic } from "@voxel/workflow-kernel/agentProgramsV2Model";
 
 import workflowHost from "../../relay/generated/workflow-host.json" with { type: "json" };
@@ -36,6 +41,34 @@ export type WorkflowStepError = {
   nodeId?: string;
 };
 
+type WorkflowStorageStage = "execution" | "side_capture" | "side_stage" | "project_commit";
+type WorkflowStorageStore = "workflowRuns" | "workflowReceipts" | "workflowArchives" | "agentReceipts" | "project" | "scene";
+export type WorkflowStorageDetails = Readonly<{ stage: WorkflowStorageStage; store: WorkflowStorageStore } &
+  ({ metric?: never } | { metric: string; limit: number; actual: number; visited?: number; atLeast?: true; tool?: string })>;
+export type WorkflowStorageFailure = Readonly<{
+  code: "tool_capacity" | "studio_tool_failed";
+  message: string;
+  details: WorkflowStorageDetails;
+  nodeId?: string;
+}>;
+
+export class WorkflowStorageError extends EditOperationError {
+  readonly failure: WorkflowStorageFailure;
+  constructor(failure: WorkflowStorageFailure) {
+    super(failure.code, failure.message);
+    this.failure = failure;
+  }
+}
+
+export function workflowStorageStop(value: unknown): value is WorkflowStorageFailure {
+  if (!isPlainWorkflowRecord(value) || (value.code !== "tool_capacity" && value.code !== "studio_tool_failed") ||
+      typeof value.message !== "string" || !isPlainWorkflowRecord(value.details)) return false;
+  const { stage, store } = value.details;
+  return (stage === "execution" || stage === "side_capture" || stage === "side_stage" || stage === "project_commit") &&
+    (store === "workflowRuns" || store === "workflowReceipts" || store === "workflowArchives" ||
+      store === "agentReceipts" || store === "project" || store === "scene");
+}
+
 export class WorkflowInputError extends TypeError {
   readonly code = "invalid_workflow_input";
   readonly exampleInput: unknown;
@@ -63,17 +96,20 @@ function explicitWorkflowDiagnostic(error: unknown) {
 }
 
 export type WorkflowCaller = "user" | "mcp" | "provider";
-export type WorkflowAgentMutation = {
+export type WorkflowAgentMutation = Readonly<{
   key: string;
+  authority: AgentAuthority;
   operation: AgentOperationResult;
-  settleOpening: (project: import("./projectPersistenceProtocol.ts").ProjectHead,
-    run: { runId: string; runVersion: number }, result: Record<string, unknown>) => Promise<Record<string, unknown>>;
-};
+  settleOpening: (project: ProjectHead, run: { runId: string; runVersion: number }, result: Record<string, unknown>,
+    route: WorkflowServiceRoute) => Promise<Record<string, unknown>>;
+}>;
 export type WorkflowCall = (name: WorkflowToolName, args: Record<string, unknown>, caller: WorkflowCaller,
   signal?: AbortSignal, owner?: string, mutation?: WorkflowAgentMutation, windowId?: string, pin?: ReadPin) => Promise<Record<string, unknown>>;
 
 export interface WorkflowHost {
   pin?: ReadPin;
+  /** The selected session whose actual writer lock covers a workflow scene append. */
+  writeSessionId?: string;
   /** Read fresh state on each call, including the write mask and the active resource registry. */
   read(): BuildContext;
   previews?(): ReadonlyMap<string, BlockPreviewResource>;

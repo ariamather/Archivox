@@ -1,6 +1,6 @@
 import type { Position } from "../../../core/src/parts.ts";
 import { rotateHorizontal, type HorizontalDirection } from "../../../mod-resources/src/state-rotation.ts";
-import { blockState, stateParts } from "../../../schematic/src/exchange-common.ts";
+import { blockState, stateParts } from "@voxel-studio/schematic/nbt";
 import type { workflowMaterials } from "../agentProgramsV2Model.ts";
 import { playerHeight } from "../buildCollision.ts";
 import { buildPositionKey as key } from "../buildInspection.ts";

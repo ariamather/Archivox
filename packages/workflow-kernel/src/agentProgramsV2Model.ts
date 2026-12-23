@@ -3,7 +3,7 @@ import { isWorkflowModuleInstanceId } from "../../core/src/workflowModules/share
 import type { Position } from "../../core/src/parts.ts";
 import type { RolePaletteBinding, ShellSource, WorkflowCandidate, WorkflowSceneState } from "../../core/src/workflow.ts";
 import { buildStateDomains, normalizeBuildBlockState, type BuildBlockCatalog } from "../../agent-tools/src/build-operations.ts";
-import { AIR, blockState, stateParts } from "../../schematic/src/exchange-common.ts";
+import { AIR, blockState, stateParts } from "@voxel-studio/schematic/nbt";
 import { blockCatalogData } from "./blockCatalogData.ts";
 import { getAgentBlockFamily, isLocalFullCube } from "./agentMaterialsCatalog.ts";
 import { assertProgramWrite, constructionBudget, expandedProgramExtent, programCache, type ProgramScope } from "./agentProgramsModel.ts";
@@ -66,10 +66,13 @@ export interface CompileWorkflowCandidateRequest<Id extends string = string>
   /** Host-authorized shell proposal against this approved interior baseline. */
   shellBaseline?: WorkflowShellBaseline;
   palette?: RolePaletteBinding;
+  trackPaletteReads?: boolean;
   replacePart?: boolean;
   autoConnect?: boolean;
   /** Allows an approved first build to overlay existing unowned blocks. */
   allowOverwriteUnowned?: boolean;
+  /** Internal Studio adapter flag for a program outside workflow execution. */
+  standalone?: true;
   /** Internal Studio adapter flag for an isolated, unconstrained default plot. */
   expandStandalonePlot?: true;
 }
@@ -77,6 +80,7 @@ export interface CompileWorkflowCandidateRequest<Id extends string = string>
 export interface WorkflowCompileOptions {
   timeoutMs?: number;
   wasmLocation?: string;
+  wasmBinary?: ArrayBuffer;
   onDiagnostics?: (summary: WorkflowDiagnostics) => void;
 }
 
@@ -87,7 +91,7 @@ const transparentFull = /^(?:tinted_glass|(?:[a-z_]+_stained_)?glass|ice|packed_
 const roleForms = new Set<string>(roleFormNames);
 
 /** Returns the state resolver, snapshot comparator and face-class lookup for the active catalog. */
-export function workflowMaterials(catalog: BuildBlockCatalog | undefined, palette: RolePaletteBinding | undefined) {
+export function workflowMaterials(catalog: BuildBlockCatalog | undefined, palette: RolePaletteBinding | undefined, reads?: Set<string>) {
   const roles = new Map(palette?.roles.map(role => [role.roleId, role]));
   const rawState = programCache(value => {
     const normalized = normalizeBuildBlockState(value, catalog);
@@ -111,6 +115,7 @@ export function workflowMaterials(catalog: BuildBlockCatalog | undefined, palett
       const selected = binding?.writable && (form === undefined ? binding.state
         : roleForms.has(form) && binding.forms[form as keyof typeof binding.forms]);
       if (!selected) throw new Error(`Material role ${value} has no writable binding.`);
+      reads?.add(id);
       return normalize(selected, false);
     }
     return rawState(value);
@@ -144,17 +149,21 @@ export function assertWorkflowWrite(scope: ProgramScope, position: Position): vo
 
 /** Resolve the actual guide before any guest code and share its write domain with the host. */
 export function workflowWriteTarget(request: CompileWorkflowCandidateRequest) {
-  const { scene, scope, guideId, shellBaseline } = request;
+  const { scene, scope, guideId, shellBaseline, standalone } = request;
   const guide = (shellBaseline ? scene.interior?.guides : scene.guides)?.find(item => item.guideId === guideId);
   if (!guide?.boxes.length) throw new Error(`Unknown target guide ${guideId}.`);
   const extend = request.expandStandalonePlot;
   const [plot] = guide.boxes;
-  if (extend && (request.nodeId !== "build.whole" || request.phase !== "whole" || guideId !== "plot" ||
-      !scope.expandable || scope.writeRange || scope.writeMask || scene.guides.length !== 1 || scene.macro ||
+  const managed = request.nodeId !== "build.whole" || request.phase !== "whole" ||
       scene.ownership.length || scene.scopeLock || scene.shellLock || scene.interior || scene.interiorPlan || scene.importedShellMarker ||
-      shellBaseline || guide.kind !== "mass" || guide.boxes.length !== 1 ||
+      shellBaseline;
+  if (extend && (managed || guideId !== "plot" || !scope.expandable || scope.writeRange || scope.writeMask ||
+      scene.guides.length !== 1 || scene.macro || guide.kind !== "mass" || guide.boxes.length !== 1 ||
       !samePosition(plot.min, scope.projectBounds.min) || !samePosition(plot.max, scope.projectBounds.max))) {
     throw new Error("Only the default standalone plot can extend beyond its guide.");
+  }
+  if (standalone && (managed || request.replacePart)) {
+    throw new Error("Standalone programs require an isolated whole-build scene.");
   }
   return { guide, contains: (position: Position, visit?: () => void, finite = false) =>
     extend && !finite || guide.boxes.some(box => { visit?.(); return containsBuildPosition(box, position); }) };

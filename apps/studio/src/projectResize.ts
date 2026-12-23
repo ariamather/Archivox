@@ -1,18 +1,12 @@
 import { EditOperationError } from "../../../packages/agent-tools/src/edit-transaction.ts";
-import type { Position, SceneQueryHandle, WorkflowSceneState } from "../../../packages/core/src/index.ts";
-import { validateWorkflowSceneState } from "../../../packages/core/src/workflowScene.ts";
-import type { InspectionSettings } from "../../../packages/project-file/src/inspection.ts";
+import type { ScenePart, Position, SceneQueryHandle, WorkflowSceneState } from "../../../packages/core/src/index.ts";
 import type { BuildContext } from "./buildContext.ts";
-import { strictReplicationWriteError, type ProjectBase, type ProjectEdit, type ProjectJson,
-  type ProjectSummaryFields } from "./projectPersistenceProtocol.ts";
+import { strictReplicationWriteError, type ProjectSummaryFields } from "./projectPersistenceProtocol.ts";
 import { projectDimensions, projectSizeAxes, projectSizeFits } from "./projectSize.ts";
 import type { Size } from "./scene.ts";
 
 type Category = "history" | "parts" | "recipes" | "source" | "spawn";
-type Dimension = typeof projectDimensions[number];
 type Box = { from: Position; to: Position };
-type Witness = { position: number; coordinate: number };
-type Limits = { size: Size; witnesses: Partial<Record<Dimension, Witness>> };
 type ResizeErrorCode = "project_resize_would_clip" | "project_resize_workflow" | "project_resize_navigation" |
   "project_resize_scope" | "project_resize_invalid_data";
 type ResizeErrorDetails = {
@@ -31,6 +25,11 @@ export class ProjectResizeError extends EditOperationError {
     super(code, message);
     this.details = details;
   }
+}
+
+export function unreadableProjectResize(error: unknown) {
+  return new ProjectResizeError("project_resize_invalid_data", "The retained history or its attachments could not be read. Reopen the project before resizing.",
+    { reason: error instanceof Error ? error.message : String(error) });
 }
 
 export type ProjectResizeScope = Pick<BuildContext, "writeRange" | "writeMask">;
@@ -80,23 +79,33 @@ function invalidFootprint(category: Category, position: number) {
   return new ProjectResizeError("project_resize_invalid_data", reason, { historyPosition: position, reason });
 }
 
-function newLimits(): Limits {
-  return { size: { width: 1, height: 1, length: 1 }, witnesses: {} };
+export type ResizeLimits = { size: Size; positions: Partial<Record<keyof Size, number>> };
+export function resizeLiveShrinkInvalid(reason: string) {
+  return new ProjectResizeError("project_resize_invalid_data", reason, { reason });
 }
 
-function includePoint(limits: Limits, point: Position, category: Category, position: number) {
-  if (!validPoint(point)) throw invalidFootprint(category, position);
+function limits(): ResizeLimits { return { size: { width: 1, height: 1, length: 1 }, positions: {} }; }
+
+export function includeResizePoint(limit: ResizeLimits, point: Position, position: number) {
   for (const dimension of projectDimensions) {
     const coordinate = point[projectSizeAxes[dimension]];
-    if (coordinate + 1 <= limits.size[dimension]) continue;
-    limits.size[dimension] = coordinate + 1;
-    limits.witnesses[dimension] = { position, coordinate };
+    if (!Number.isSafeInteger(coordinate) || coordinate < 0 || coordinate >= Number.MAX_SAFE_INTEGER) {
+      throw resizeLiveShrinkInvalid(`Invalid geometry at history position ${position}. Reopen the project before retrying.`);
+    }
+    const maximum = coordinate + 1;
+    if (maximum <= 1 || maximum < limit.size[dimension]) continue;
+    const prior = limit.positions[dimension];
+    limit.positions[dimension] = maximum > limit.size[dimension] || prior === undefined ? position : Math.min(prior, position);
+    limit.size[dimension] = maximum;
   }
 }
 
-function includeParts(limits: Limits, parts: ProjectEdit["partChanges"], position: number) {
+export function resizeBounds() {
+  return { history: limits(), parts: limits(), recipes: limits(), source: limits(), spawn: limits() };
+}
+
+export function includeResizeParts(limits: ResizeLimits, parts: readonly ScenePart[], position: number) {
   for (const part of parts) {
-    if ("removed" in part) continue;
     const { min, max } = part;
     if (!validBox(min, max)) throw invalidFootprint("parts", position);
     for (const box of part.boxes ?? []) {
@@ -107,154 +116,34 @@ function includeParts(limits: Limits, parts: ProjectEdit["partChanges"], positio
     for (const cell of part.cells ?? []) {
       if (!validPoint(cell) || !containsPoint(min, max, cell)) throw invalidFootprint("parts", position);
     }
-    includePoint(limits, max, "parts", position);
-  }
-}
-
-function jsonRecord(value: ProjectJson | undefined): { [key: string]: ProjectJson } | undefined {
-  return value && typeof value === "object" && !Array.isArray(value) ? value : undefined;
-}
-
-function recipePoint(value: ProjectJson | undefined, position: number): Position {
-  const { x, y, z } = jsonRecord(value) ?? {};
-  if (!validCoordinate(x) || !validCoordinate(y) || !validCoordinate(z)) throw invalidFootprint("recipes", position);
-  return { x, y, z };
-}
-
-function includeRecipeBox(limits: Limits, value: ProjectJson | undefined, position: number) {
-  const box = jsonRecord(value);
-  const from = recipePoint(box?.from, position);
-  const to = recipePoint(box?.to, position);
-  if (!validBox(from, to)) throw invalidFootprint("recipes", position);
-  includePoint(limits, to, "recipes", position);
-}
-
-function includeRecipes(limits: Limits, records: readonly ProjectJson[], markers: ReadonlyMap<string, number>) {
-  for (const record of records) {
-    const entry = jsonRecord(record);
-    if (typeof entry?.marker !== "string") throw invalidFootprint("recipes", 0);
-    const position = markers.get(entry.marker);
-    if (position === undefined) continue;
-    const parts = jsonRecord(entry.recipe)?.parts;
-    if (!Array.isArray(parts)) throw invalidFootprint("recipes", position);
-    for (const value of parts) {
-      const part = jsonRecord(value);
-      includeRecipeBox(limits, part?.bounds, position);
-      if (part?.own !== undefined) includeRecipeBox(limits, part.own, position);
-    }
-  }
-}
-
-function validateWorkflow(state: WorkflowSceneState, target: Size, position: number) {
-  try {
-    validateWorkflowSceneState(state, target);
-  } catch (error) {
-    const reason = error instanceof Error ? error.message : String(error);
-    throw new ProjectResizeError("project_resize_workflow",
-      `Workflow geometry at history position ${position} does not fit. ${reason}`, { historyPosition: position, reason });
-  }
-}
-
-type Navigation = Pick<typeof import("./agentNavigation.ts"), "resolveAgentSpawn" | "agentTourPlan">;
-
-function navigationFailure(what: string, error: unknown) {
-  const reason = error instanceof Error ? error.message : String(error);
-  return new ProjectResizeError("project_resize_navigation", `${reason} Clear or reset the saved ${what} before shrinking.`, { reason });
-}
-
-function includeSpawn(limits: Limits, query: SceneQueryHandle, previous: Size, target: Size,
-  spawn: NonNullable<InspectionSettings["spawn"]>, resolve: Navigation["resolveAgentSpawn"]) {
-  try {
-    const { feet } = resolve({ query, size: previous }, spawn);
-    includePoint(limits, spawn, "spawn", 0);
-    const standingHeight = Math.ceil(feet.y + 1.8);
-    if (standingHeight > limits.size.height) {
-      limits.size.height = standingHeight;
-      delete limits.witnesses.height;
-    }
-    if (!projectSizeFits(limits.size, target)) return;
-    const next = resolve({ query, size: target }, spawn).feet;
-    if (next.x !== feet.x || next.y !== feet.y || next.z !== feet.z) throw new Error("The saved spawn would move.");
-  } catch (error) {
-    throw navigationFailure("spawn", error);
-  }
-}
-
-function validateRoute(route: NonNullable<InspectionSettings["route"]>, target: Size, plan: Navigation["agentTourPlan"]) {
-  try {
-    plan(route, target);
-  } catch (error) {
-    throw navigationFailure("tour", error);
+    includeResizePoint(limits, max, position);
   }
 }
 
 function occupiedBounds(query: SceneQueryHandle) {
-  let bounds: Box | null = null;
-  query.forEachBlock(({ x, y, z }) => {
-    if (!bounds) {
-      bounds = { from: { x, y, z }, to: { x, y, z } };
-      return;
+  const from = { x: Infinity, y: Infinity, z: Infinity }, to = { x: -1, y: -1, z: -1 };
+  query.forEachBlock(block => {
+    for (const axis of ["x", "y", "z"] as const) {
+      from[axis] = Math.min(from[axis], block[axis]);
+      to[axis] = Math.max(to[axis], block[axis]);
     }
-    bounds.from.x = Math.min(bounds.from.x, x);
-    bounds.from.y = Math.min(bounds.from.y, y);
-    bounds.from.z = Math.min(bounds.from.z, z);
-    bounds.to.x = Math.max(bounds.to.x, x);
-    bounds.to.y = Math.max(bounds.to.y, y);
-    bounds.to.z = Math.max(bounds.to.z, z);
   });
-  return bounds;
+  return from.x === Infinity ? null : { from, to };
 }
 
-function assertFootprintFits(target: Size, limits: Record<Category, Limits>, query: SceneQueryHandle) {
-  const categories = Object.entries(limits) as [Category, Limits][];
-  const blocked = categories.filter(([, limit]) => !projectSizeFits(limit.size, target));
-  if (!blocked.length) return;
-  const minimumSize = newLimits().size;
-  for (const dimension of projectDimensions) {
-    minimumSize[dimension] = Math.max(...categories.map(([, limit]) => limit.size[dimension]));
-  }
-  const [category, limit] = blocked[0]!;
-  const dimension = projectDimensions.find(axis => limit.size[axis] > target[axis])!;
-  const witness = category === "source" ? undefined : limit.witnesses[dimension];
-  const where = witness
-    ? ` ${projectSizeAxes[dimension].toUpperCase()}=${witness.coordinate} occurs in ${category} at history position ${witness.position}.`
-    : ` The ${category} requires ${dimension} ${limit.size[dimension]}.`;
-  const message = `The saved project needs at least ${minimumSize.width} × ${minimumSize.height} × ${minimumSize.length}.${where}`;
-  throw new ProjectResizeError("project_resize_would_clip", message, { requestedSize: target, minimumSize,
-    occupiedBounds: occupiedBounds(query), blockedBy: blocked.map(([name]) => name) });
-}
-
-export function validateProjectShrink({ target, previous, base, path, query, sourceSize, recipes = [], inspection, navigation }: {
-  target: Size;
-  previous: Size;
-  base: ProjectBase;
-  path: readonly ProjectEdit[];
-  query: SceneQueryHandle;
-  sourceSize?: Size;
-  recipes?: readonly ProjectJson[];
-  inspection?: InspectionSettings;
-  navigation?: Navigation;
-}) {
-  const limits = { history: newLimits(), parts: newLimits(), recipes: newLimits(), source: newLimits(), spawn: newLimits() };
-  const markers = new Map<string, number>();
-  for (const block of base.blocks) includePoint(limits.history, block, "history", 0);
-  includeParts(limits.parts, base.parts, 0);
-  validateWorkflow(base.workflow, target, 0);
-  for (const { position, blocks, partChanges, meta, workflow } of path) {
-    for (const block of blocks) includePoint(limits.history, block, "history", position);
-    includeParts(limits.parts, partChanges, position);
-    if (meta?.marker) markers.set(meta.marker, position);
-    if (workflow) validateWorkflow(workflow, target, position);
-  }
-  includeRecipes(limits.recipes, recipes, markers);
-  if (sourceSize) {
-    const { width, height, length } = sourceSize;
-    includePoint(limits.source, { x: width - 1, y: height - 1, z: length - 1 }, "source", 0);
-  }
-  if (inspection?.spawn || inspection?.route) {
-    if (!navigation) throw new Error("Saved navigation requires the resize navigation validators.");
-    if (inspection.spawn) includeSpawn(limits.spawn, query, previous, target, inspection.spawn, navigation.resolveAgentSpawn);
-    if (inspection.route) validateRoute(inspection.route, target, navigation.agentTourPlan);
-  }
-  assertFootprintFits(target, limits, query);
+export function assertResizeFootprint(target: Size, bounds: Record<Category, ResizeLimits>, query: SceneQueryHandle) {
+  const categories = Object.keys(bounds) as Category[];
+  const blockedBy = categories.filter(name => !projectSizeFits(bounds[name].size, target));
+  if (!blockedBy.length) return;
+  const minimumSize = limits().size;
+  for (const dimension of projectDimensions) minimumSize[dimension] = Math.max(...categories.map(name => bounds[name].size[dimension]));
+  const category = blockedBy[0];
+  const { size, positions } = bounds[category];
+  const dimension = projectDimensions.find(axis => size[axis] > target[axis])!;
+  const position = category === "source" ? undefined : positions[dimension];
+  const where = position === undefined ? `The ${category} requires ${dimension} ${size[dimension]}.` :
+    `${projectSizeAxes[dimension].toUpperCase()}=${size[dimension] - 1} occurs in ${category} at history position ${position}.`;
+  const { width, height, length } = minimumSize;
+  throw new ProjectResizeError("project_resize_would_clip", `The saved project needs at least ${width} × ${height} × ${length}. ${where}`,
+    { requestedSize: target, minimumSize, occupiedBounds: occupiedBounds(query), blockedBy });
 }

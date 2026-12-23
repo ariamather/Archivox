@@ -67,8 +67,13 @@ async function handle(command: LibraryCommand): Promise<LibraryResponse> {
       const digest = [...hash].map(value => value.toString(16).padStart(2, "0")).join("");
       const vanilla = file.size === vanillaSize && digest === vanillaDigest;
       if (command.official && !vanilla) throw new Error("原版客户端校验失败，请重试或选择本机官方客户端 JAR。");
-      const layer = await readResourceLayer(new Uint8Array(bytes));
-      imports.push({ key: vanilla ? vanillaKey : "sha256:" + digest,
+      const key = vanilla ? vanillaKey : "sha256:" + digest;
+      let layer: ResourceLayer;
+      try { layer = await readResourceLayer(new Uint8Array(bytes)); }
+      catch (error) {
+        return { rejectedKey: key, error: error instanceof Error ? error.message : "无效的材质资源。" };
+      }
+      imports.push({ key,
         file: vanilla ? "Minecraft Java " + vanillaVersion : file.name, count: layer.blocks.size, assets: Object.keys(layer.entries).length, layer, order: 0 });
     }
     await commit(db, imports);

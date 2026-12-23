@@ -30,7 +30,9 @@ export interface ScopedEditContext extends EditBinding {
   expandable?: boolean;
   templateDataVersion?: number;
   blockCatalog?: BuildBlockCatalog;
-  scene: Pick<SceneHistory, "blocks"> & Partial<Pick<SceneHistory, "blockAt" | "blockCount">>;
+  scene: Pick<SceneHistory, "blocks"> & Partial<Pick<SceneHistory, "blockAt" | "blockCount">> & {
+    readBlocks?(range: BlockRange): readonly SceneBlock[];
+  };
 }
 
 export interface MaterialReplacementRequest extends EditBinding {
@@ -78,7 +80,7 @@ const scopeErrors = {
   "stale-generation": "The project changed since the edit was requested",
   "stale-selection": "The selection changed since the edit was requested",
   "no-selection": "The window has no active selection",
-  "range-outside-selection": "The edit range extends outside the active selection",
+  "range-outside-selection": "The edit range extends outside the active selection. Expand the selection or resize explicitly",
   "range-outside-write-scope": "The edit extends outside the user's locked write range",
 };
 
@@ -240,7 +242,7 @@ function scan(context: ScopedEditContext, value: unknown, changes?: SceneBlock[]
   };
   const sameMaterial = fromBlockId === toBlockId;
 
-  for (const block of context.scene.blocks()) {
+  for (const block of context.scene.readBlocks?.(range) ?? context.scene.blocks()) {
     if (!containsPoint(range, block) || !inEditMask(context.selectionMask, coordinateKey(block)) || !inWriteMask(context, block)) continue;
     diff.inRange++;
 

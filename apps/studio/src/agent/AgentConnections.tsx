@@ -3,12 +3,13 @@ import { flushSync } from "react-dom";
 import { contains } from "../../../../packages/agent-tools/src/index";
 import type { TemplateEditDiff } from "../../../../packages/agent-tools/src/template-edit";
 import type { BuildEditDiff } from "../../../../packages/agent-tools/src/build-edit";
-import type { AgentReceipt } from "../storage";
+import type { AgentReceipt } from "../projectStore/agentWrites.ts";
 import { requestProviderProposal, normalizeProviderConfig, type ProviderAttachment, type ProviderConfig } from "../agentProvider";
 import { errorText as describe, seedCreationIssue } from "../workflowBoardModel";
 import { createWorkflowProviderResolver, runWorkflowWithProvider } from "../agentWorkflowProvider";
 import { ProviderSettings } from "../ProviderSettings";
 import { ProviderAttachments } from "../ProviderAttachments";
+import type { DesktopAgentEvent } from "../projectStore/desktopAdapter.ts";
 import { dispatch, relayDispatch } from "./router/dispatch";
 import { resolveCall } from "./router/resolve";
 import { forgetPreview, ownsPreview, previewKey } from "./router/previews";
@@ -22,7 +23,7 @@ import "./agent-connections.css";
 
 export type { AgentConnectionsProps, RelayHandoff } from "./router/types";
 
-type WorkspaceAction = { name: string; action: string; args: Record<string, unknown>; key: string };
+type WorkspaceAction = { name: string; action: string; args: Record<string, unknown>; key: string; desktopEvent?: DesktopAgentEvent };
 const settingsKey = "voxel:model-endpoint";
 const previewTitle = { material: "换材预览", template: "模板改动预览", build: "建造改动预览" } as const;
 const workflowFeedback = new Map([
@@ -322,7 +323,8 @@ export function AgentConnections(props: AgentConnectionsProps) {
 
   async function confirmWorkspaceAction(action: WorkspaceAction) {
     if (action.key !== latest.current.model.scopeKey) return;
-    const call = bindCall(bindingHost, providerOwner, { kind: "confirm", context: { allowImages: allowBuildingView } });
+    const call = { ...bindCall(bindingHost, providerOwner, { kind: "confirm", context: { allowImages: allowBuildingView } }),
+      desktopEvent: action.desktopEvent };
     const draft = lastDraft.current;
     const draftActive = () => sessionMounted(bindingHost, call.session) && lastDraft.current === draft;
     setApplying(true);

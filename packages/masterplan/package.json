@@ -1,0 +1,16 @@
+{
+  "name": "@voxel/masterplan",
+  "version": "2.2.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./compile": "./src/compile.ts",
+    "./terrain": "./src/terrain.ts"
+  },
+  "dependencies": {
+    "@voxel-studio/schematic": "workspace:*",
+    "@voxel/core": "workspace:*",
+    "@voxel/project-file": "workspace:*"
+  }
+}

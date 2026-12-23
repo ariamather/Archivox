@@ -130,8 +130,20 @@ function BoardInspection({ board, review, busy, change, visible, analysis }: {
   change: ComponentProps<typeof WorkflowBoardReport>["change"];
 }) {
   const { stale, candidate, report, run, decision } = review;
+  const checkViews = board.actions.canReadApprovedViews;
+  const needsProof = !board.snapshot.stale && stale && visible && !busy;
+  const [approved, setApproved] = useState<{ report: WorkflowInspectionReport; checkViews: typeof checkViews }>();
+  useEffect(() => {
+    if (!needsProof) return;
+    const controller = new AbortController();
+    void checkViews(report, controller.signal).then(available => {
+      if (!controller.signal.aborted) setApproved(available ? { report, checkViews } : undefined);
+    }, () => { if (!controller.signal.aborted) setApproved(undefined); });
+    return () => controller.abort();
+  }, [checkViews, needsProof, report]);
+  const viewsAvailable = !board.snapshot.stale && (!stale || approved?.report === report && approved.checkViews === checkViews);
   return <WorkflowBoardReport key={report.candidateId} report={report} run={run} decision={decision} context={board.protocolContext} analysis={analysis}
-    call={board.actions.call} stale={stale} viewsAvailable={!board.snapshot.stale && (!stale || board.actions.canReadApprovedViews(report))} visible={visible} revision={board.snapshot.head.generation}
+    call={board.actions.call} stale={stale} viewsAvailable={viewsAvailable} visible={visible} revision={board.snapshot.head.generation}
     candidateParts={candidate?.affectedPartIds ?? []} busy={busy} change={change}
     focus={(bounds, candidateId) => board.stage.showBuilding({ candidateId, focus: bounds })} />;
 }
@@ -476,7 +488,7 @@ export function WorkflowBoard({ snapshot, actions, stage }: WorkflowBoardProps) 
   const run = read.row?.run ?? null;
   const { call } = actions;
   const { open } = stage;
-  const guidance = useWorkflowGuidance(projectId, open);
+  const guidance = useWorkflowGuidance(projectId, open, actions.bindReadScope);
   const operation = useWorkflowBoardOperation(projectId, open, Boolean(read.status === "loading" || snapshot.blocked));
   const { action, problem, setProblem, notice, setNotice, archiving, setArchiving, runAction, cancel } = operation;
   const board: BoardModel = { snapshot, actions, stage, protocolContext: useWorkflowBoardProtocol(snapshot, open, setProblem) };
@@ -579,10 +591,10 @@ export function WorkflowBoard({ snapshot, actions, stage }: WorkflowBoardProps) 
 
   async function readPhotos(signal: AbortSignal) {
     if (!run) return [];
+    const scope = actions.bindReadScope(signal);
     const { readWorkflowReferenceAssets } = await import("../workflowReferenceStorage.ts");
-    signal.throwIfAborted();
     return readWorkflowReferenceAssets({ projectId, expectedGeneration: generation,
-      expectedWorkflow: { runId: run.runId, runVersion: run.runVersion } }, () => signal.throwIfAborted());
+      expectedWorkflow: { runId: run.runId, runVersion: run.runVersion } }, scope);
   }
 
   async function createRun(signal: AbortSignal) {
@@ -755,8 +767,10 @@ export function WorkflowBoard({ snapshot, actions, stage }: WorkflowBoardProps) 
         {run && <WorkflowProtocolSummary run={run} context={board.protocolContext} stale={snapshot.stale}
           label={`${workflowSceneLabel(selectedSeed)} · 已完成 ${finished}/${total} · 版本 ${run.runVersion}`} />}</div>
       <div className="workflow-header-actions">
-        <WorkflowSceneWalk key={JSON.stringify([projectId, generation])} call={call} disabled={waiting} runAction={runAction} revision={generation} />
-        <SkillLibraryButton label="技能库" library={guidance.state?.library} reload={guidance.reload} />
+        <WorkflowSceneWalk key={JSON.stringify([projectId, generation, run?.runId, run?.runVersion])} call={call} disabled={waiting} runAction={runAction}
+          head={head} bindReadScope={actions.bindReadScope} />
+        <SkillLibraryButton label="技能库" library={guidance.state?.library} saveSkill={guidance.saveSkill}
+          deleteSkill={guidance.deleteSkill} />
         <button type="button" aria-pressed={stage.split} onClick={() => stage.setSplit(!stage.split)}>并排预览</button>
         <button type="button" onClick={() => stage.showBuilding()}>查看建筑</button>
         <button type="button" aria-label="收起工作流画板" onClick={stage.close}>收起</button>
@@ -772,8 +786,11 @@ export function WorkflowBoard({ snapshot, actions, stage }: WorkflowBoardProps) 
         humanApproval={humanApproval} choicesLocked={waiting} advanceDisabled={graphDisabled || Boolean(draftIssue) || !currentId}
         setHumanApproval={value => saveDraft({ ...snapshot.setup.seed, humanApproval: value })}
         advance={() => advanceBoard()} />
-      <BoardProgress action={action} archiving={archiving} loading={loading} blocked={snapshot.blocked} stale={snapshot.stale}
-        storageError={read.status === "error" ? read.message : undefined} onReload={actions.reload} problem={problem} clearProblem={() => setProblem("")}
+      <BoardProgress action={action} archiving={archiving} loading={loading} blocked={snapshot.blocked} stale={snapshot.stale} waiting={waiting}
+        storageError={read.status === "error" ? read.message : undefined} onReload={() => void runAction("正在重新读取状态…", async signal => {
+          const refreshed = await actions.reload(signal);
+          if (refreshed === true && !signal.aborted) setNotice("已重新读取工程和工作流状态。");
+        })} problem={problem} clearProblem={() => setProblem("")}
         notice={notice} currentId={currentId} current={current} currentTitle={currentId && title(currentId)} total={total}
         runActive={Boolean(run)} cancel={cancel}
         creationIssue={draftIssue} repair={repair} />

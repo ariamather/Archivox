@@ -4,8 +4,13 @@ import type { AgentNavigationCommand, AgentNavigationTool, AutoTour } from "../.
 import type { AgentEditor, ConfirmedBuildContext } from "../buildSnapshot";
 import type { AgentBuildBinding } from "../useAgentScope";
 import { matchesBuildGuards } from "./guards";
-import { saveProjectPatch } from "../../storage";
-import type { OperationContext } from "../../agentOperations";
+import {
+  bindAgentSceneWrite, commitAgentOperation, emptyAgentDiff, AgentProjectWriteUnknown,
+} from "../../projectStore/agentWrites.ts";
+import { stageProjectAttachmentChanges } from "../../projectStore/assets.ts";
+import type { AgentEffectScope, OperationContext } from "../../agentOperations";
+import { readAgentSettlement } from "./settlement.ts";
+import { ProjectWriteSupersededError } from "../../projectWriteSet.ts";
 
 type Navigation = typeof import("../../agentNavigation");
 type NavigationScene = Parameters<Navigation["checkAgentTour"]>[0];
@@ -34,23 +39,31 @@ async function saveNavigation(build: AgentBuildBinding, context: ConfirmedBuildC
   const route = name === "navigation.set_tour" && args.stops !== null ? navigation.agentTourPlan(args.stops, scene.size) : undefined;
   const inspection = name === "navigation.set_spawn" ? { ...saved, spawn: entry?.spawn } : { ...saved, route };
   const operation = build.handle.beginOperation("正在保存漫游设置", { saving: true });
+  let committed = false;
   try {
     const payload = name === "navigation.set_spawn" ? { spawn: entry?.spawn ?? null, ...(entry && { feet: entry.feet }) } :
       route ? formatTour(navigation, scene, route) : { route: null };
-    if (keyed) {
-      const { head } = context.projectScene;
-      const result = { projectId: head.id, revision: head.generation + 1, contextRevision: context.contextRevision, ...payload };
-      const durable = await saveProjectPatch({ head, inspection, opId: keyed.key, projectScene: context.projectScene, writeOrigin: "agent",
-        verifyCurrent: () => { operation.verify(); build.verifyBuild(context); },
-        agentOperation: { digest: keyed.digest, receipt: { ...keyed.receipt, scope: "durable", status: "committed" }, result } });
-      await operation.refresh();
-      operation.verify();
-      return { ...result, revision: durable.head.generation };
+    if (!keyed?.authority) throw new Error("Saving navigation requires a keyed Agent operation.");
+    const { head } = context.projectScene;
+    const result = { projectId: head.id, revision: head.generation + 1, contextRevision: context.contextRevision, ...payload };
+    const authority = bindAgentSceneWrite(keyed.authority, operation.scope, build.handle.id, context, () => build.readBuild(true));
+    const durable = await commitAgentOperation(head, keyed.authority.owner, keyed.key, context,
+      { diff: emptyAgentDiff(head, keyed.key), operation: { kind: "update", updated: Date.now(), size: { kind: "keep" },
+        stageAttachments: (session, signal) => stageProjectAttachmentChanges(session, { inspection }, { signal }) } },
+      { digest: keyed.digest, receipt: { ...keyed.receipt, scope: "durable", status: "committed" }, result }, authority);
+    committed = true;
+    if (!durable.replayed) {
+      const settlement = await readAgentSettlement(keyed.authority, operation.scope, durable);
+      if (settlement.superseded) throw new ProjectWriteSupersededError(null);
+      await operation.refresh(undefined, { signal: keyed.authority.signal ?? build.handle.signal,
+        expected: settlement.expected, verifyCurrent: keyed.authority.verify });
     }
-    const { head } = await operation.commitInspection(inspection);
     operation.verify();
-    const receipt = { projectId: context.projectId, revision: head.generation, contextRevision: context.contextRevision };
-    return { ...receipt, ...payload };
+    keyed.authority.beforeDelivery?.(async () => build.verify());
+    return durable.operation?.result ?? result;
+  } catch (error) {
+    if (committed || error instanceof AgentProjectWriteUnknown || error instanceof ProjectWriteSupersededError) operation.refreshAfterRelease();
+    throw error;
   } finally { operation.release(); }
 }
 
@@ -76,7 +89,8 @@ function navigationCommand(session: string, navigation: Navigation, scene: Navig
 }
 
 async function playNavigation(build: AgentBuildBinding, revision: number, editor: NavigationEditor, command: AgentNavigationCommand,
-  saved: Inspection, args: Record<string, unknown>) {
+  saved: Inspection, args: Record<string, unknown>, writer?: AgentEffectScope) {
+  if (command.kind === "tour" && command.record && !writer) throw new Error("Recording requires the guarded file operation.");
   const { agentNavigation } = editor.viewport;
   if (!agentNavigation.current) {
     editor.agent.setView("3d");
@@ -86,7 +100,8 @@ async function playNavigation(build: AgentBuildBinding, revision: number, editor
       build.verify();
     }
   }
-  if (build.readEdit().generation !== revision) throw new Error("工程已改变，请重新检查路线。");
+  const live = writer ? writer.readBuild() : build.readBuild();
+  if (live.revision !== revision || !matchesBuildGuards(args, live)) throw new Error("工程已改变，请重新检查路线。");
   if (!agentNavigation.current) throw new Error("三维视图未能打开。");
   agentNavigation.current(command);
   if (command.kind === "walk") return { status: "walking", source: command.walk.source, feet: command.walk.feet, spawn: saved.spawn ?? null,
@@ -97,15 +112,16 @@ async function playNavigation(build: AgentBuildBinding, revision: number, editor
 }
 
 export async function runNavigationCommand(build: AgentBuildBinding, name: AgentNavigationTool, args: Record<string, unknown>,
-  editor: NavigationEditor, locked: () => boolean, keyed?: OperationContext): Promise<unknown> {
-  const initial = build.readBuild();
+  editor: NavigationEditor, locked: () => boolean, keyed?: OperationContext, writer?: AgentEffectScope): Promise<unknown> {
+  const read = () => writer ? writer.readBuild() : build.readBuild();
+  const initial = read();
   if (name === "navigation.redstone") {
     const result = await editor.circuit.command(args);
     build.verify();
     return result;
   }
   const navigation = await import("../../agentNavigation");
-  const context = build.readBuild();
+  const context = read();
   if (context.revision !== initial.revision) throw new Error("工程已改变，请重新检查路线。");
   const saved = build.handle.readProject()?.inspection ?? emptyInspection;
   const scene = { size: context.size, query: context.query };
@@ -119,5 +135,5 @@ export async function runNavigationCommand(build: AgentBuildBinding, name: Agent
     return { revision: context.revision, ...navigation.checkAgentTour(scene, route) };
   }
   const command = navigationCommand(build.handle.id, navigation, scene, saved, name, args);
-  return playNavigation(build, context.revision, editor, command, saved, args);
+  return playNavigation(build, context.revision, editor, command, saved, args, writer);
 }

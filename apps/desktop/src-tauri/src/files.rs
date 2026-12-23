@@ -7,7 +7,8 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use tauri::Window;
-use tauri_plugin_dialog::DialogExt;
+use tauri::Manager;
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
 use tempfile::NamedTempFile;
 
 #[derive(Clone, Copy, Deserialize)]
@@ -27,6 +28,7 @@ pub(crate) enum FileKind {
     Zip,
     Schem,
     Voxelproj,
+    Voxelsite,
 }
 
 #[derive(Deserialize)]
@@ -55,6 +57,28 @@ impl StartupResources {
         }
         Self(Mutex::new(paths))
     }
+
+    pub(crate) fn take(&self) -> Result<Option<PathBuf>, String> {
+        Ok(self.0.lock().map_err(|_| "无法读取启动参数。")?.pop_front())
+    }
+}
+
+pub(crate) const RESOURCE_ARCHIVE_BYTES: usize = 128 * 1024 * 1024;
+
+pub(crate) fn read_resource_archive(path: &Path) -> Result<(String, Vec<u8>), String> {
+    let extension = path.extension().and_then(|s| s.to_str()).unwrap_or("");
+    if !["jar", "zip"].iter().any(|ext| extension.eq_ignore_ascii_case(ext)) {
+        return Err("请选择 JAR 或 ZIP 材质资源。".into());
+    }
+    let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    let bytes = read_limited_file(path, RESOURCE_ARCHIVE_BYTES as u64, || format!("{name} 超过 128 MiB。"))?;
+    Ok((name, bytes))
+}
+
+pub(crate) fn pick_resource_archives(window: &Window) -> Result<Vec<PathBuf>, String> {
+    let paths = window.dialog().file().set_parent(window).set_title("导入 JAR 或资源包")
+        .add_filter("材质资源", &["jar", "zip"]).blocking_pick_files().unwrap_or_default();
+    paths.into_iter().map(|path| path.into_path().map_err(|_| "无法打开所选材质资源。".into())).collect()
 }
 
 // The workbench can consume only the files the user supplied to this launch.
@@ -62,21 +86,22 @@ impl StartupResources {
 pub(crate) async fn voxel_next_startup_resource(
     pending: tauri::State<'_, StartupResources>,
 ) -> Result<Option<OpenFile>, String> {
-    let path = pending.0.lock().map_err(|_| "无法读取启动参数。")?.pop_front();
+    let path = pending.take()?;
     let Some(path) = path else { return Ok(None) };
     super::blocking(move || {
-        let extension = path.extension().and_then(|s| s.to_str()).unwrap_or("");
-        if !["jar", "zip"].iter().any(|ext| extension.eq_ignore_ascii_case(ext)) {
-            return Err("--import-resource 后需要一个 JAR 或 ZIP 文件路径。".into());
-        }
-        let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-        let bytes = read_limited_file(&path, 128 * 1024 * 1024, || format!("{name} 超过 128 MiB。"))?;
+        let (name, bytes) = read_resource_archive(&path)?;
         Ok(Some(OpenFile { name, base64: STANDARD.encode(bytes) }))
     }).await
 }
 
 impl FileKind {
-    fn extension(self) -> &'static str {
+    pub(crate) fn blueprint(name: &str) -> Result<Self, String> {
+        [Self::Schem, Self::Litematic, Self::Nbt, Self::Blueprint, Self::Mcpack,
+            Self::Mcstructure, Self::Mcfunction, Self::Json]
+            .into_iter().find(|kind| kind.matches(Path::new(name))).ok_or("不支持的蓝图导出格式。".into())
+    }
+
+    pub(crate) fn extension(self) -> &'static str {
         match self {
             Self::Litematic => "litematic",
             Self::Blueprint => "blueprint",
@@ -92,6 +117,7 @@ impl FileKind {
             Self::Zip => "zip",
             Self::Schem => "schem",
             Self::Voxelproj => "voxelproj",
+            Self::Voxelsite => "voxelsite",
         }
     }
 
@@ -111,6 +137,7 @@ impl FileKind {
             Self::Zip => "Java 1.20.1 平地世界",
             Self::Schem => "Sponge v3 蓝图",
             Self::Voxelproj => "Archivox 工程包",
+            Self::Voxelsite => "Archivox 总装工作区",
         }
     }
 
@@ -186,11 +213,14 @@ pub(crate) async fn voxel_save_file(
     kind: FileKind,
     suggested_name: String,
     base64: String,
+    agent_event: Option<String>,
 ) -> Result<bool, String> {
     super::blocking(move || {
         if base64.len() > 4 * kind.byte_limit().div_ceil(3) {
             return Err(kind.size_error());
         }
+        let agent = agent_event.map(|event| super::library::begin_agent_file_effect(window.app_handle(), window.label(),
+            event, kind.extension(), None)).transpose()?;
         let Some(path) = window
             .dialog()
             .file()
@@ -200,6 +230,7 @@ pub(crate) async fn voxel_save_file(
             .add_filter(kind.title(), &[kind.extension()])
             .blocking_save_file()
         else {
+            if let Some(agent) = agent { agent.declined(); }
             return Ok(false);
         };
         let path = path
@@ -210,10 +241,79 @@ pub(crate) async fn voxel_save_file(
         if bytes.len() > kind.byte_limit() {
             return Err(kind.size_error());
         }
-        write_file(&path, &bytes, allow_overwrite)?;
+        write_file(&path, &bytes, allow_overwrite, agent.as_ref())?;
+        if let Some(agent) = agent { agent.committed(); }
         Ok(true)
     })
     .await
+}
+
+pub(crate) fn pick_project_stream_source(window: &Window) -> Result<Option<PathBuf>, String> {
+    let kind = FileKind::Voxelproj;
+    let Some(path) = window
+        .dialog()
+        .file()
+        .set_parent(window)
+        .set_title("打开工程包")
+        .add_filter(kind.title(), &[kind.extension()])
+        .blocking_pick_file()
+    else {
+        return Ok(None);
+    };
+    let path = path.into_path().map_err(|_| "无法打开所选工程包。")?;
+    if !kind.matches(&path) {
+        return Err("请选择 .voxelproj 工程包。".into());
+    }
+    Ok(Some(path))
+}
+
+pub(crate) fn pick_blueprint_stream_source(window: &Window) -> Result<Option<(PathBuf, &'static str)>, String> {
+    let formats = [FileKind::Schem, FileKind::Litematic, FileKind::Nbt, FileKind::Schematic, FileKind::Json];
+    let extensions: Vec<_> = formats.iter().map(|kind| kind.extension()).collect();
+    let Some(path) = window.dialog().file().set_parent(window).set_title("导入蓝图")
+        .add_filter("建筑蓝图", &extensions).blocking_pick_file() else { return Ok(None); };
+    let path = path.into_path().map_err(|_| "无法打开所选蓝图。")?;
+    let kind = formats.into_iter().find(|kind| kind.matches(&path)).ok_or("请选择受支持的建筑蓝图。")?;
+    Ok(Some((path, kind.extension())))
+}
+
+pub(crate) fn pick_project_stream_destination(
+    window: &Window,
+    suggested_name: &str,
+    current_only: bool,
+    kind: FileKind,
+) -> Result<Option<(PathBuf, bool)>, String> {
+    let title = match kind {
+        FileKind::Voxelproj if current_only => "将当前版本另存为新工程包",
+        FileKind::Voxelproj => "另存完整工程包",
+        FileKind::Voxelsite => "另存总装工作区",
+        _ => "另存蓝图",
+    };
+    let Some(path) = window
+        .dialog()
+        .file()
+        .set_parent(window)
+        .set_title(title)
+        .set_file_name(suggested_file_name(suggested_name, kind))
+        .add_filter(kind.title(), &[kind.extension()])
+        .blocking_save_file()
+    else {
+        return Ok(None);
+    };
+    let path = path.into_path().map_err(|_| "无法使用所选保存位置。")?;
+    let (path, explicit_extension) = save_destination(path, kind)?;
+    Ok(Some((path, explicit_extension && !current_only)))
+}
+
+pub(crate) fn confirm_project_stream_overwrite(window: &Window, name: &str) -> bool {
+    // The save picker returns only a path. Bind confirmation to the file observed
+    // after selection, in case the destination appeared while the picker closed.
+    window
+        .dialog()
+        .message(format!("确认替换现有的文件“{name}”？"))
+        .parent(window)
+        .buttons(MessageDialogButtons::YesNo)
+        .blocking_show()
 }
 
 fn suggested_file_name(name: &str, kind: FileKind) -> String {
@@ -270,11 +370,12 @@ fn read_limited_file(path: &Path, limit: u64, size_error: impl Fn() -> String) -
     Ok(bytes)
 }
 
-fn write_file(path: &Path, bytes: &[u8], allow_overwrite: bool) -> Result<(), String> {
+fn write_file(path: &Path, bytes: &[u8], allow_overwrite: bool, agent: Option<&super::library::AgentFileEffect>) -> Result<(), String> {
     let parent = path.parent().ok_or("无法找到导出目录。")?;
     let mut temporary = NamedTempFile::new_in(parent).map_err(write_error)?;
     temporary.write_all(bytes).map_err(write_error)?;
     temporary.as_file().sync_all().map_err(write_error)?;
+    if let Some(agent) = agent { agent.recheck()?; }
     let result = if allow_overwrite {
         temporary.persist(path)
     } else {

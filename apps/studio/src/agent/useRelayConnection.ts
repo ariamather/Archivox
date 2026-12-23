@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { awaitCapture } from "../agentCapture.ts";
 import { connectAgentRelay, type AgentRelayDispatch, type AgentRelayStatus } from "../agentRelay.ts";
-import { discoverRelay, relayMcpUrl, RelayProtocolError, resolveAgentRelayEndpoint, type RelayMode } from "../agentRelayEndpoint.ts";
+import { discoverRelay, readRelayStartFailure, relayMcpUrl, RelayProtocolError, resolveAgentRelayEndpoint, type RelayMode } from "../agentRelayEndpoint.ts";
 import type { PairedRelay, RelayHandoff } from "./router/types.ts";
 import { reconcileRelayPreference, saveRelayPreference } from "./useAgentHost.ts";
 
@@ -174,10 +174,7 @@ export function mountRelayConnection({ handoff, read, bind, forget, report }: Re
       if (status.state === "lost") return retry();
       blocked = true;
     }
-    if (status.state === "ready") {
-      if (recheck) handoff.occupancy = undefined;
-      stable();
-    }
+    if (status.state === "ready") stable();
     if (status.state === "retrying") readySince = undefined;
     show(recheck && status.state === "retrying" ? { state: "checking-occupancy" } : status);
   }
@@ -205,6 +202,12 @@ export function mountRelayConnection({ handoff, read, bind, forget, report }: Re
       sessionId: connection.binding.session, recheckOccupancyId, signal: connection.controller.signal,
       readBinding: () => connection.binding,
       dispatch: (...args) => connection.send(...args), onStatus: status => connection.notify(status),
+      onLocalRegistered: recheckOccupancyId ? () => {
+        if (current(connection) && isRecheck(connection)) {
+          handoff.occupancy = undefined;
+          show({ state: "connecting" });
+        }
+      } : undefined,
       onTransferComplete: () => {
         if (handoff.current?.connection === connection) handoff.current = null;
       },
@@ -214,12 +217,7 @@ export function mountRelayConnection({ handoff, read, bind, forget, report }: Re
   async function ensureNative(signal: AbortSignal) {
     if (!endpoint?.native) return;
     const ensure = handoff.ensure ??= endpoint.native.invoke("relay_start").finally(() => { handoff.ensure = undefined; });
-    try { await awaitCapture(ensure, signal); }
-    catch (error) {
-      const message = String(error);
-      if (message.includes("不兼容") || message.includes("安装目录中缺少")) throw new RelayProtocolError(message);
-      throw error;
-    }
+    await awaitCapture(ensure, signal);
   }
 
   async function discover(signal: AbortSignal) {
@@ -268,10 +266,12 @@ export function mountRelayConnection({ handoff, read, bind, forget, report }: Re
 
   function handleStartError(error: unknown) {
     if (waitingOccupancy()) return conflict();
-    if (error instanceof RelayProtocolError) {
-      blocked = true;
-      show({ state: "error", error: error.message });
-    } else retryDiscovery();
+    const failure = endpoint?.native ? readRelayStartFailure(error) : undefined;
+    const message = error instanceof RelayProtocolError ? error.message
+      : failure?.code === "unavailable" ? undefined : failure?.message;
+    if (message === undefined) return retryDiscovery();
+    blocked = true;
+    show({ state: "error", error: message });
   }
 
   function waitingOccupancy() {

@@ -1,30 +1,37 @@
+import { CanvasBuildRenderer, groundLevel } from "./canvasBuildRenderer.ts";
 import {
-  Box2, Box3, BoxGeometry, BufferGeometry, CanvasTexture, Color, EdgesGeometry, Float32BufferAttribute, Fog, Frustum, LinearFilter, LineBasicMaterial, LineSegments,
+  Box3, BoxGeometry, BufferGeometry, CanvasTexture, Color, EdgesGeometry, Float32BufferAttribute, Fog, Frustum, LinearFilter, LineBasicMaterial, LineSegments,
   Matrix4, Mesh, MeshBasicMaterial, OrthographicCamera, PerspectiveCamera, PlaneGeometry, Raycaster, Scene, Sphere,
   Vector2, Vector3, WebGLRenderer, type Object3D,
 } from "three";
-import type { RenderItem } from "three/src/renderers/webgl/WebGLRenderLists.js";
+import { ScenePageRoot } from "../../../packages/core/src/scenePageRoot.ts";
+import { DirtyPages } from "./dirtyPages.ts";
+import { buildChunk, snapshot } from "./meshInput.ts";
+import { MeshQueue } from "./meshQueue.ts";
+import { MeshBudgetError, MeshResidency } from "./meshResidency.ts";
+import { SiteLodJobs, type SiteLodView } from "./siteLodJobs.ts";
 import {
   clipBoundsFromBox, clipKey, filterKey, filterVersion, isBlockVisibleInFilter, isMeshResultCurrent, isOwnerInsideClip, isPresentedReady,
   normalizeFilterSpec, SCENE_PAGE_SIZE, scenePageCoords, scenePageCoordsFromKey, scenePageKey,
-  type AtlasLayout, type ClipBounds, type FilterSpec, type MeshBucketBuffers, type MeshResult,
+  type ClipBounds, type FilterSpec, type MeshResult, type JobKey, type Batch,
   type PresentationRequirements, type PresentedToken, type RenderStateToken, type ScenePageKey,
   type ScenePatchEffects, type SceneQueryHandle,
 } from "../../../packages/core/src/renderProtocol.ts";
-import { atlasBufferGeometry, createAtlasMaterial, createAtlasUniforms, createTransparentQuadSort, setAtlasTextures, setOwnerClip } from "./buildAtlasShader.ts";
-import { ChunkMeshBuilder, ChunkMeshStore, type ChunkMeshOptions, type ChunkMeshResult, type ChunkMeshUpdate } from "./chunkMeshBuilder.ts";
+import { createAtlasUniforms, setAtlasColor, setAtlasTextures, setOwnerClip } from "./buildAtlasShader.ts";
+import type { ChunkMeshOptions, ChunkMeshResult, ChunkMeshUpdate } from "./chunkMeshBuilder.ts";
 import {
   buildSectionCapMesh, intersectSectionBounds, isEmptySectionBounds, matchesSectionState, SectionCapBuildSession,
   type SectionCapMeshResult, type SectionVoxelResolver,
 } from "./sectionCapMesh.ts";
 import { createSectionVoxelAdapter, sceneCollides, selectSceneSurface } from "./sectionVoxelAdapter.ts";
-import { createSectionSnapshotQuery, pickPresentedScene, type SectionRay, type SectionSceneLookup } from "./sectionPicking.ts";
+import { pickPresentedScene, type SectionRay, type SectionSceneLookup } from "./sectionPicking.ts";
 import { boxCorners, boxSpan, cellFaceBounds, mapPosition } from "../../../packages/core/src/workflowGeometry.ts";
 import { selectVoxelSphere, type BuildHit } from "./buildGeometry";
-import { isVoxelAir, type VoxelShape } from "./buildVoxelFaces.ts";
+import { isVoxelAir, type VoxelShape } from "./voxelFaces.ts";
 import { boxFromClip, captureRequirements, renderStateToken, wholeBuild, type BuildPosition, type BuildSelection,
   type BuildVolume, type CameraPose } from "@voxel/workflow-kernel/buildInspection";
 import { poseDirection } from "./buildNavigation";
+import { initialFocus } from "./buildCamera.ts";
 import { BuildTextures } from "./buildTextures";
 import { RendererCaptureQueue } from "./buildRendererCapture.ts";
 import { GroundShadowCache } from "./groundShadowCache.ts";
@@ -55,7 +62,6 @@ export function buildBoxCorners(bounds: BuildVolume) {
 }
 export const sceneBackground = "#eff1f4";
 const groundColor = "#dde0e3";
-const groundLevel = -0.025;
 const shadowLevel = -0.012;
 const selectionColor = "#3879cf";
 const hoverColor = "#4483cd";
@@ -79,10 +85,13 @@ export interface BuildSceneOptions extends Omit<ChunkMeshOptions, "resolveTileId
   readonly filter?: FilterSpec;
   readonly size?: Size;
   readonly sceneBounds?: ClipBounds;
+  readonly siteLod?: SiteLodView;
+  readonly sitePages?: ReadonlyMap<ScenePageKey, string>;
   readonly templatesReady?: boolean;
   readonly materialReady?: boolean;
   readonly templateCount?: number;
   readonly templateDataVersion?: number;
+  readonly templateVersion?: number;
   /** Complete incremental changes since the last submission, including neighboring pages. */
   readonly templateDirtyPages?: readonly ScenePageKey[];
   readonly refit?: boolean;
@@ -106,13 +115,6 @@ export interface BuildShadowController {
   setClipDragging?(dragging: boolean): void;
 }
 
-type InstalledMesh = {
-  mesh: Mesh<BufferGeometry, MeshBasicMaterial>;
-  kind: MeshResult["kind"];
-  bytes: number;
-  remaining: number;
-};
-
 type ScenePhase = {
   handle: SceneQueryHandle;
   token: RenderStateToken;
@@ -120,14 +122,18 @@ type ScenePhase = {
   filter: FilterSpec;
   size: Size;
   bounds: ClipBounds;
-  store: ChunkMeshStore;
+  root: ScenePageRoot;
+  resources: ChunkMeshOptions;
+  contentId: string;
+  pending: Map<ScenePageKey, JobKey>;
+  capJobs: Map<ScenePageKey, JobKey>;
+  deferred: boolean;
   resolver: SectionVoxelResolver<VoxelShape>;
-  pages: Map<ScenePageKey, { result: ChunkMeshResult; meshes: InstalledMesh[] }>;
-  queries: Map<ScenePageKey, SectionSceneLookup>;
+  pages: Map<ScenePageKey, { result: ChunkMeshResult }>;
   overhangs: Map<ScenePageKey, ChunkMeshResult["overhangs"]>;
   overhangList?: readonly BuildPosition[];
   cap?: SectionCapMeshResult;
-  capMeshes: InstalledMesh[];
+  capPages?: Map<ScenePageKey, MeshResult>;
   capSession?: SectionCapBuildSession<VoxelShape>;
   capJobId?: string;
   capReady: boolean;
@@ -137,8 +143,6 @@ type SceneFrame = {
   token: PresentedToken;
   filter: FilterSpec;
   lookup: SectionSceneLookup;
-  pageOverrides: Map<ScenePageKey, SectionSceneLookup | undefined>;
-  source: ScenePhase["queries"];
   resolver: ScenePhase["resolver"];
   overhangs: readonly BuildPosition[];
   size: Size;
@@ -192,7 +196,7 @@ function sameMeasuredScene(previous: PerfSceneToken | undefined, token: PerfScen
 export class BuildRenderer {
   private readonly scene = new Scene();
   private readonly textures = new BuildTextures(() => {
-    this.canvasRenderer.resetAtlases();
+    this.canvasRenderer?.resetAtlases();
     this.sceneNeedsDraw = true;
     this.renderSoon();
   });
@@ -213,19 +217,22 @@ export class BuildRenderer {
   private readonly raycaster = new Raycaster();
   private readonly gpu: WebGLRenderer | undefined;
   private readonly observer?: ResizeObserver;
-  private readonly canvasRenderer: CanvasBuildRenderer;
+  private canvasRenderer?: CanvasBuildRenderer;
   private readonly measuredRendererId = perf ? ++nextMeasuredRendererId : 0;
   private gpuGeometryBufferBytes = 0;
   private measuredGeometryToken?: PerfSceneToken;
   private readonly atlasUniforms = createAtlasUniforms();
-  private readonly atlasMaterials = [createAtlasMaterial(this.atlasUniforms, false), createAtlasMaterial(this.atlasUniforms, true)] as const;
-  private transparentMeshes = 0;
-  private readonly transparentQuadSorts = new Map<Mesh, { sort: ReturnType<typeof createTransparentQuadSort>; ownerPage?: ReturnType<typeof scenePageCoordsFromKey> }>();
-  private readonly transparentView = new Vector3();
-  private readonly transparentCenter = new Vector3();
-  private readonly transparentFrustum = new Frustum();
-  private readonly transparentProjScreen = new Matrix4();
-  private readonly pendingGpuMeshes = new Set<InstalledMesh>();
+  private epoch = 0;
+  private nextJob = 0;
+  private residency?: MeshResidency;
+  private queue?: MeshQueue;
+  private meshError?: Error;
+  private maxQuads = 4096;
+  private readonly dirty = new DirtyPages(keys => this.submitPages(keys));
+  private readonly uploads = new Map<string, number>();
+  private readonly installedPages = new Map<ScenePageKey, JobKey>();
+  private siteLodJobs?: SiteLodJobs;
+  private readonly installedCaps = new Map<ScenePageKey, JobKey>();
   private readonly sceneTiles = new Map<number, number>();
   private scenePhase?: ScenePhase;
   private measuredSceneFrame?: PresentedToken;
@@ -235,11 +242,12 @@ export class BuildRenderer {
   private sceneFrame?: SceneFrame;
   private readonly readyWaiters = new Set<ReadyWaiter>();
   private readonly captureQueue = new RendererCaptureQueue<{ canvas: HTMLCanvasElement; token: PresentedToken }>(
-    () => this.advanceCapture(),
+    () => { try { this.advanceCapture(); } catch (reason) { if (!this.retrySiteLod(reason)) this.failMesh(reason); } },
   );
   private sectionJob = 0;
   private readonly groundShadowCache = new GroundShadowCache();
   private cachedShadowCanvasVersion?: number;
+  private shadowWork?: Generator<void>;
   private readonly defaultShadowController: BuildShadowController = { update: request => this.updateCachedSceneShadow(request) };
   private shadowController = this.defaultShadowController;
   private activeShadowRequest?: BuildShadowRequest;
@@ -254,6 +262,8 @@ export class BuildRenderer {
   private pose?: RendererPose;
   private section?: BuildVolume;
   private focus?: BuildVolume;
+  private initialFitPending = false;
+  private haze = 0;
   private viewFov = fov;
   private lighting: StructureLighting = "studio";
   private palette?: BuildPalette;
@@ -298,8 +308,9 @@ export class BuildRenderer {
         // Keep the editable viewport available when WebGL initialization fails.
       }
     }
-    this.canvasRenderer = new CanvasBuildRenderer(fallbackCanvas);
-    this.mode = this.gpu ? "webgl" : this.canvasRenderer.available ? "canvas" : "unavailable";
+    if (!this.gpu) this.canvasRenderer = new CanvasBuildRenderer(fallbackCanvas);
+    this.mode = this.gpu ? "webgl" : this.canvasRenderer?.available ? "canvas" : "unavailable";
+    if (this.gpu) this.startResidency(this.gpu);
     onMode(this.mode);
     webglCanvas.addEventListener("webglcontextlost", this.onContextLoss);
     webglCanvas.addEventListener("webglcontextrestored", this.onContextRestore);
@@ -336,6 +347,9 @@ export class BuildRenderer {
     return this.setFilterSpec({ ...this.scenePhase.filter, clipBounds: bounds && { ...bounds } }, token);
   }
 
+  get lodTriangles() { return this.residency?.lodTriangles ?? 0; }
+  get installedLod() { return this.siteLodJobs?.installed; }
+  get backend() { return this.mode; }
   get presentedToken(): PresentedToken | undefined { return this.sceneFrame?.token; }
   get atlasVersion(): number { return this.textures.atlasVersion; }
   getShadowCacheMetrics() { return this.groundShadowCache.metrics; }
@@ -344,6 +358,8 @@ export class BuildRenderer {
     if (signal?.aborted) return Promise.reject(signal.reason);
     if (this.disposed) return Promise.reject(new Error("The renderer is disposed"));
     if (this.mode === "unavailable") return Promise.reject(new Error("The renderer is unavailable"));
+    if (this.meshError) return Promise.reject(this.meshError);
+    this.flushMeshes();
     const target = this.scenePhase?.token;
     const frame = this.sceneFrame?.token;
     if (!this.sceneNeedsDraw && !this.frame && target && frame && isPresentedReady(target, frame, requirements)) return Promise.resolve(frame);
@@ -367,7 +383,23 @@ export class BuildRenderer {
   captureReadback<T>(read: (canvas: HTMLCanvasElement, token: PresentedToken) => T | PromiseLike<T>, signal?: AbortSignal): Promise<T> {
     if (signal?.aborted) return Promise.reject(signal.reason);
     if (this.mode === "unavailable") return Promise.reject(new Error("The renderer is unavailable"));
-    const pending = this.captureQueue.request(({ canvas, token }) => this.readFrame(canvas, source => read(source, token)), signal);
+    if (this.meshError) return Promise.reject(this.meshError);
+    const proxyError = this.proxyCaptureError();
+    if (proxyError) return Promise.reject(proxyError);
+    this.flushMeshes();
+    const phase = this.scenePhase;
+    const camera = this.camera.clone();
+    const backend = this.mode;
+    const pending = this.captureQueue.request(({ canvas, token }) => {
+      const current = this.scenePhase;
+      if (phase && !this.observer && (phase.contentId !== current?.contentId || phase.token.filterKey !== token.filterKey ||
+          phase.token.clipKey !== token.clipKey || phase.token.materialVersion !== token.materialVersion ||
+          phase.options.templateDataVersion !== current.options.templateDataVersion || phase.options.templateVersion !== current.options.templateVersion || backend !== this.mode ||
+          !camera.matrixWorld.equals(this.camera.matrixWorld) || !camera.projectionMatrix.equals(this.camera.projectionMatrix))) {
+        throw new Error("The requested capture scene or camera changed");
+      }
+      return this.readFrame(canvas, source => read(source, token));
+    }, signal);
     this.cancelUnneededDisplayFrame();
     return pending;
   }
@@ -395,10 +427,21 @@ export class BuildRenderer {
 
   private updateScene(handle: SceneQueryHandle, inputToken: RenderStateToken, input: BuildSceneOptions, effects?: ScenePatchEffects) {
     if (this.disposed) throw new Error("The renderer is disposed");
+    if (!this.residency && input.siteLod?.tiles.size) {
+      this.failMesh(new Error("远场预览需要 WebGL2，请使用二维视图。"));
+      return { visitedPages: [], rebuiltPages: [], removedPages: [] };
+    }
+    if (!this.residency && this.canvasRenderer?.available) {
+      const mode = handle.blockCount > 100_000 ? "unavailable" : "canvas";
+      if (this.mode !== mode) this.onMode(this.mode = mode);
+      if (mode === "unavailable") {
+        this.clearScenePhase();
+        this.failMesh(new Error("场景超出软件渲染预算，请使用二维视图。"));
+        return { visitedPages: [], rebuiltPages: [], removedPages: [] };
+      }
+    }
     const previous = this.scenePhase;
     const started = perf ? performance.now() : 0;
-    const previousBytes = perf && previous ? this.sceneMetrics(previous).cpuGeometryBufferBytes : 0;
-    const previousGpuBytes = this.gpuGeometryBufferBytes;
     const { templateDirtyPages: dirtyTemplates, ...settings } = input;
     const options = effects ? { ...previous?.options, ...settings } : settings;
     const filter: FilterSpec = options.filter ?? defaultFilter;
@@ -409,19 +452,24 @@ export class BuildRenderer {
     const lookupChanged = previous?.options.resolveTemplate !== options.resolveTemplate;
     const replaceStore = !previous || previous.token.projectId !== token.projectId || previous.token.materialVersion !== token.materialVersion ||
       previous.options.previews !== options.previews || lookupChanged && !dirtyTemplates ||
-      previous.options.mayHaveTemplate !== options.mayHaveTemplate;
+      previous.options.mayHaveTemplate !== options.mayHaveTemplate || previous.options.greedy !== options.greedy;
     const cold = !effects || replaceStore || !sameBaseMasks(previous.filter, filter);
     const templateDirtyPages = !cold && dirtyTemplates?.length ? dirtyTemplates : undefined;
     if (replaceAtlas) {
+      this.siteLodJobs?.invalidateAtlas();
       this.textures.resetLogical();
       this.drawnAtlasVersion = undefined;
       token.atlasVersion = this.textures.atlasVersion;
     }
-    if (replaceStore || !effects || templateDirtyPages) this.shadowSourceVersion++;
-    const resources: ChunkMeshOptions = { previews: options.previews, resolveTemplate: options.resolveTemplate,
-      mayHaveTemplate: options.mayHaveTemplate, resolveTileId: spec => this.textures.resolveLogicalTile(spec) };
-    const store = replaceStore || cold && lookupChanged ? new ChunkMeshStore(new ChunkMeshBuilder(resources)) : previous.store;
-    const builder = !cold && lookupChanged ? new ChunkMeshBuilder(resources) : undefined;
+    if (replaceStore || templateDirtyPages) this.shadowSourceVersion++;
+    // The synchronous fallback draws per cell. Preserve its edge coverage and skip
+    // the merge/expand round trip on Canvas. Worker meshes merge by default.
+    const resources: ChunkMeshOptions = { greedy: !!this.queue && options.greedy !== false,
+      previews: options.previews, resolveTemplate: options.resolveTemplate,
+      mayHaveTemplate: options.mayHaveTemplate, resolvePageTemplate: options.resolvePageTemplate,
+      resolveTileId: spec => this.textures.resolveLogicalTile(spec) };
+    const root = handle instanceof ScenePageRoot ? handle :
+      previous?.handle === handle ? previous.root : ScenePageRoot.from(handle, handle.token);
     const resolver = replaceStore || lookupChanged ? createSectionVoxelAdapter(resources) : previous.resolver;
     const size = options.size ?? (cold ? sizeFromPages(handle.pageKeys()) : { ...previous.size });
     if (!options.size && !cold) for (const { position, after } of effects.cells) {
@@ -431,42 +479,19 @@ export class BuildRenderer {
       size.length = Math.max(size.length, position.z + 1);
     }
     const bounds = options.sceneBounds ?? clipBoundsFromBox(wholeBuild(size));
-    const update = cold ? store.coldLoad(handle, token, filter)
-      : effects === noPageChanges && !templateDirtyPages && !builder ? { visitedPages: [], rebuiltPages: [], removedPages: [] }
-      : store.applyPatch(handle, templateDirtyPages ? { ...effects, dirtyPages: [...effects.dirtyPages, ...templateDirtyPages] } : effects, token, builder);
-    token.atlasVersion = this.textures.atlasVersion;
-    store.updateView(token);
-
-    const canContinueCapSession = previous?.capSession && !previous.capSession.cancelled && previous.handle === handle &&
-      isMeshResultCurrent(token, { kind: "section-cap", token: previous.token });
-    const keepCap = previous && !cold && !templateDirtyPages &&
-      (previous.capReady ? !effects.cells.length && previous.token.clipKey === token.clipKey : canContinueCapSession) &&
-      sectionAxes.every(([min, max]) => previous.bounds[min] === bounds[min] && previous.bounds[max] === bounds[max]) &&
-      previous.options.templatesReady === options.templatesReady;
-    if (previous && !keepCap) {
-      this.cancelSectionCap(previous);
-      this.removeSceneMeshes(previous.capMeshes);
-      if (previous.cap) this.useSceneTiles(previous.cap, -1);
-    }
-    const phase: ScenePhase = { handle, token, options, filter, size, bounds, store, resolver,
-      pages: previous?.pages ?? new Map(), queries: cold ? new Map() : previous.queries,
-      overhangs: previous?.overhangs ?? new Map(), overhangList: previous?.overhangList, capMeshes: [], capReady: false };
-    // A replacement store reports removals relative to itself. Dispose pages left by the previous source as well.
-    if (cold) for (const key of phase.pages.keys()) if (!store.get(key)) this.removeScenePage(phase, key);
+    const rebuild = replaceStore || !sameBaseMasks(previous.filter, filter) ||
+      !!options.siteLod && this.meshError instanceof MeshBudgetError;
+    const { defer, visitedPages, rebuilt, removed } = this.preparePages(root, effects, templateDirtyPages, cold, rebuild);
+    const phase: ScenePhase = { handle, root, token, options, filter, size, bounds, resources, resolver,
+      contentId: previous && (previous.root === root || previous.token.projectId === token.projectId &&
+        previous.token.blockRevision === token.blockRevision && !visitedPages.size) ? previous.contentId : String(++this.nextJob),
+      pages: previous?.pages ?? new Map(), pending: new Map(), capJobs: new Map(), deferred: defer,
+      overhangs: previous?.overhangs ?? new Map(), overhangList: previous?.overhangList, capReady: false };
     this.scenePhase = phase;
     this.sceneNeedsDraw = true;
-    this.installScenePages(phase, update);
-    const queryKeys = cold ? update.rebuiltPages : new Set(effects.cells.map(({ position }) => scenePageKey(scenePageCoords(position.x, position.y, position.z))));
-    for (const key of queryKeys) {
-      const frame = this.sceneFrame;
-      if (frame?.source === phase.queries && !frame.pageOverrides.has(key)) frame.pageOverrides.set(key, phase.queries.get(key));
-      const { px, py, pz } = scenePageCoordsFromKey(key);
-      const page = handle.pageAt(px, py, pz)?.exportSnapshot();
-      if (page) phase.queries.set(key, createSectionSnapshotQuery({ token: handle.token, blockCount: page.nonEmptyCount, pages: [page] }));
-      else phase.queries.delete(key);
-    }
-
+    const update: ChunkMeshUpdate = { visitedPages: [...visitedPages], rebuiltPages: rebuilt, removedPages: removed };
     if (this.size.width !== size.width || this.size.length !== size.length || !previous) this.setGroundGeometry(size);
+    const resized = this.size.width !== size.width || this.size.length !== size.length || this.size.height !== size.height;
     this.size = size;
     this.section = boxFromClip(filter.clipBounds);
     setOwnerClip(this.atlasUniforms, filter.clipBounds);
@@ -476,138 +501,326 @@ export class BuildRenderer {
     this.setRegion(this.selectedRegion);
     if (!filter.display.showSelection) this.hover.visible = false;
 
-    // Preserve in-flight and installed caps through atlas and shadow version changes.
-    if (keepCap) {
-      phase.cap = previous.cap;
-      phase.capMeshes = previous.capMeshes;
-      phase.capReady = previous.capReady;
-      phase.capSession = previous.capSession;
-      phase.capJobId = previous.capJobId;
-    } else this.scheduleSectionCap(phase);
-    if (perf && (cold || update.rebuiltPages.length || update.removedPages.length)) {
-      const metrics = this.sceneMetrics(phase);
-      const vertices = update.rebuiltPages.reduce((count, key) => {
-        const page = phase.pages.get(key)!.result;
-        return count + page.opaque.positions.length / 3 + page.transparent.positions.length / 3;
-      }, 0);
+    if (input.refit) this.initialFitPending = true;
+    let capsStarted = false;
+    try {
+      // Synchronous meshes allocate logical tile IDs in submission order.
+      if (options.siteLod && this.residency) this.siteLodJobs ??= this.createSiteLodJobs();
+      this.siteLodJobs?.submit(options.siteLod?.tiles, this.meshJobContext(phase));
+      if (!defer) this.submitPages(update.visitedPages, !cold);
+      capsStarted = true;
+      this.updateCaps(phase, previous, !cold && !templateDirtyPages && !effects?.cells.length);
+    } catch (reason) {
+      if (!(reason instanceof MeshBudgetError) || !options.siteLod) throw reason;
+      if (!capsStarted) this.releaseSectionCaps(previous);
+      if (!this.retrySiteLod(reason)) this.failMesh(reason);
+      return update;
+    }
+    if (perf && (cold || rebuilt.length || removed.length)) {
       perf.count("geometryBuild");
-      perf.count("geometryVertices", vertices);
-      perf.mark("geometryBuild", { ...perf.token(handle), ...this.rendererDetail(), ...metrics, vertices, durationMs: performance.now() - started,
-        templateCount: options.templateCount ?? 0, cpuPreviousGeometryBufferBytes: previousBytes,
-        cpuGeometryExchangeBufferBytes: previousBytes + metrics.cpuGeometryBufferBytes,
-        gpuReleasedGeometryBufferBytes: previousGpuBytes - this.gpuGeometryBufferBytes });
+      perf.mark("geometryBuild", { ...perf.token(handle), ...this.rendererDetail(), ...this.sceneMetrics(phase),
+        durationMs: performance.now() - started, templateCount: options.templateCount ?? 0 });
     }
     this.requestSceneShadow();
-    if (input.refit) this.fit();
-    else this.renderSoon();
+    if (this.initialFitPending && (!this.queue || !(phase.pending.size || this.siteLodJobs?.pending))) this.fitInitialScene();
+    else if (resized) this.updateCamera();
+    this.renderSoon();
     return update;
   }
 
-  private removeSceneMeshes(meshes: InstalledMesh[]) {
-    for (const entry of meshes) {
-      if (entry.mesh.material.transparent) {
-        this.untrackTransparentMesh(entry.mesh);
-      }
-      this.scene.remove(entry.mesh);
-      entry.mesh.geometry.dispose();
-      this.pendingGpuMeshes.delete(entry);
-      this.gpuGeometryBufferBytes -= entry.bytes - entry.remaining;
+  private preparePages(root: ScenePageRoot, effects: ScenePatchEffects | undefined,
+    templateDirtyPages: readonly ScenePageKey[] | undefined, cold: boolean, rebuild: boolean) {
+    const previous = this.scenePhase, token = root.token;
+    const waiting = [...previous?.pending.keys() ?? []];
+    for (const job of [...previous?.pending.values() ?? [], ...previous?.capJobs.values() ?? []]) this.cancelMeshJob(job);
+    this.uploads.clear();
+    if (this.meshError && this.observer) this.onMode(this.mode);
+    this.meshError = undefined;
+    this.dirty.push(root, effects, templateDirtyPages);
+    const defer = !!this.queue && !cold && !rebuild && !!effects && effects.cells.length > 1 &&
+      token.cursor >= previous!.token.cursor && !this.captureQueue.waiting;
+    const reason = rebuild ? "full" : previous && token.cursor < previous.token.cursor ? "undo" : "edit";
+    const visitedPages = new Set<ScenePageKey>(defer ? effects!.dirtyPages : this.dirty.flush(reason));
+    for (const key of waiting) visitedPages.add(key);
+    if (rebuild && previous) for (const key of previous.pages.keys()) if (!root.page(key)) visitedPages.add(key);
+    const rebuilt: ScenePageKey[] = [], removed: ScenePageKey[] = [];
+    for (const key of visitedPages) {
+      if (root.page(key)) rebuilt.push(key);
+      else if (previous?.pages.has(key)) removed.push(key);
     }
+    if (defer) this.dirty.push(root, noPageChanges, waiting);
+    return { defer, visitedPages, rebuilt, removed };
+  }
+
+  private updateCaps(phase: ScenePhase, previous: ScenePhase | undefined, reusable: boolean) {
+    const { token, handle, bounds, options } = phase;
+    const canContinueCapSession = previous?.capSession && !previous.capSession.cancelled && previous.handle === handle &&
+      isMeshResultCurrent(token, { kind: "section-cap", token: previous.token });
+    const keepCap = previous && reusable && !previous.capJobs.size &&
+      (previous.capReady ? previous.token.clipKey === token.clipKey : canContinueCapSession) &&
+      sectionAxes.every(([min, max]) => previous.bounds[min] === bounds[min] && previous.bounds[max] === bounds[max]) &&
+      previous.options.templatesReady === options.templatesReady;
+    // Preserve in-flight and installed caps through atlas and shadow version changes.
+    if (keepCap) {
+      phase.cap = previous.cap;
+      phase.capPages = previous.capPages;
+      phase.capReady = previous.capReady;
+      phase.capSession = previous.capSession;
+      phase.capJobId = previous.capJobId;
+    } else {
+      this.releaseSectionCaps(previous);
+      this.scheduleSectionCap(phase);
+      if (phase.capReady && !phase.cap && !phase.capPages) this.stageCaps(phase, []);
+    }
+  }
+
+  private releaseSectionCaps(phase: ScenePhase | undefined) {
+    if (!phase) return;
+    this.cancelSectionCap(phase);
+    if (phase.cap) this.useSceneTiles(phase.cap, -1);
+    for (const cap of phase.capPages?.values() ?? []) this.useSceneTiles(cap, -1);
+  }
+
+  private startResidency(renderer: WebGLRenderer) {
+    this.residency = new MeshResidency(renderer, this.atlasUniforms, {
+      atlasBytes: () => this.textures.logicalTextureBytes,
+      isCurrent: job => this.isCurrent(job),
+      preserveInstalled: () => !!(this.scenePhase?.options.siteLod || this.installedLod?.size),
+      onUploaded: job => {
+        const bytes = this.uploads.get(job.jobId) ?? 0;
+        if (bytes) perf?.mark(job.kind === "chunk-base" ? "chunkMeshUpload" : "sectionCapUpload",
+          { ...this.rendererDetail(), chunkKey: job.key, jobId: job.jobId, gpuGeometryUploadedBytes: bytes });
+        this.queue?.release(job.jobId);
+        this.uploads.delete(job.jobId);
+      },
+    });
+    this.scene.add(this.residency.group);
+    if (typeof Worker !== "undefined" && import.meta.url) {
+      this.queue = new MeshQueue({
+        snapshot: (job, queueWaitMs) => {
+          const phase = this.scenePhase!;
+          const start = performance.now();
+          const input = job.lod
+            ? this.siteLodJobs!.snapshot(job)
+            : snapshot(phase.root, job, phase.resources, phase.filter, phase.bounds);
+          perf?.mark("meshSnapshot", { ...this.rendererDetail(), jobId: job.jobId, chunkKey: job.key, queueWaitMs,
+            snapshotMs: performance.now() - start, inputBytes: input.byteLength });
+          return { ...input, maxQuads: this.maxQuads };
+        },
+        isCurrent: job => this.isCurrent(job),
+        onReady: () => this.renderSoon(),
+        onError: (reason, job) => { if (this.isCurrent(job)) this.failMesh(reason); },
+      });
+    }
+  }
+
+  private cancelMeshJob(job: JobKey) {
+    this.queue?.cancel(job.jobId);
+    this.residency?.cancel(job.jobId);
+  }
+
+  private createSiteLodJobs() {
+    const queue = this.queue;
+    return new SiteLodJobs({
+      enqueue: queue && ((job, priority) => queue.submit(job, priority)),
+      stage: (job, batches) => this.stageMesh(job, batches),
+      cancel: job => this.cancelMeshJob(job),
+    }, spec => this.textures.resolveLogicalTile(spec));
+  }
+
+  private retrySiteLod(reason: unknown) {
+    if (!(reason instanceof MeshBudgetError) || !this.scenePhase?.options.siteLod?.onPressure?.(reason.pressure)) return false;
+    this.failMesh(reason, true);
+    this.residency?.resetPressure();
+    return true;
+  }
+
+  private failMesh(reason: unknown, retrying = false) {
+    if (this.meshError) return;
+    this.siteLodJobs?.cancelPending();
+    for (const jobs of [this.scenePhase?.pending, this.scenePhase?.capJobs]) {
+      for (const job of jobs?.values() ?? []) this.cancelMeshJob(job);
+    }
+    this.uploads.clear();
+    this.meshError = reason instanceof Error ? reason : new Error(String(reason));
+    if (retrying) return;
+    if (this.observer) this.onMode("unavailable");
+    this.captureQueue.reject(this.meshError);
+    this.rejectWaiters(this.meshError);
+  }
+
+  private isCurrent(job: JobKey) {
+    const phase = this.scenePhase;
+    if (!phase || this.disposed || job.epoch !== this.epoch || job.contentId !== phase.contentId ||
+        job.templateVersion !== (phase.options.templateVersion ?? phase.options.templateDataVersion) || !isMeshResultCurrent(phase.token, job)) return false;
+    if (job.lod) return !!this.siteLodJobs?.isCurrent(job);
+    const jobs = job.kind === "chunk-base" ? phase.pending : phase.capJobs;
+    return jobs.get(job.key)?.jobId === job.jobId;
+  }
+
+  private meshJobContext(phase: ScenePhase) {
+    return { token: phase.token, epoch: this.epoch, contentId: phase.contentId,
+      templateVersion: phase.options.templateVersion ?? phase.options.templateDataVersion };
+  }
+
+  private meshJob(phase: ScenePhase, key: ScenePageKey, kind: JobKey["kind"]): JobKey {
+    const unitId = this.residency && phase.options.sitePages?.get(key);
+    return { ...this.meshJobContext(phase), jobId: kind + "-" + ++this.nextJob, key, kind, ...(unitId && { unitId }) };
+  }
+
+  flushMeshes(reason: "capture" | "stroke" = "capture") {
+    if (this.scenePhase?.deferred) this.submitPages(this.dirty.flush(reason), true);
+  }
+
+  private submitPages(keys: readonly ScenePageKey[], interactive = true) {
+    const phase = this.scenePhase;
+    if (!phase) return;
+    phase.deferred = false;
+    const { root, token, resources, filter } = phase;
+    const frustum = new Frustum().setFromProjectionMatrix(new Matrix4().multiplyMatrices(this.camera.projectionMatrix, this.camera.matrixWorldInverse));
+    for (const key of keys) {
+      const chunk = scenePageCoordsFromKey(key);
+      const empty = !root.page(key);
+      if (empty && !phase.pages.has(key) && !this.installedPages.has(key)) continue;
+      const job = this.meshJob(phase, key, "chunk-base");
+      phase.pending.set(key, job);
+      if (this.queue && !empty) {
+        const center = new Vector3(chunk.px, chunk.py, chunk.pz).multiplyScalar(16).addScalar(8);
+        const visible = frustum.intersectsSphere(new Sphere(center, 14));
+        const priority = (interactive ? 1e6 : 0) + (visible ? 1e5 : 0) - this.camera.position.distanceTo(center);
+        this.queue.submit(job, priority);
+      } else if (empty) {
+        this.removeScenePage(phase, key);
+        this.stageMesh(job, []);
+      } else {
+        const result = buildChunk(root,job,resources,filter);
+        if (result.kind === "chunk-base") this.installPage(phase,result);
+      }
+    }
+    if (!this.residency) phase.pending.clear();
+    this.renderSoon();
   }
 
   private removeScenePage(phase: ScenePhase, key: ScenePageKey) {
     const page = phase.pages.get(key);
-    if (!page) return;
-    this.useSceneTiles(page.result, -1);
-    this.removeSceneMeshes(page.meshes);
+    if (page) this.useSceneTiles(page.result, -1);
     phase.pages.delete(key);
     if (phase.overhangs.delete(key)) phase.overhangList = undefined;
   }
 
-  private installScenePages(phase: ScenePhase, update: ChunkMeshUpdate) {
-    for (const key of update.removedPages) this.removeScenePage(phase, key);
-    for (const key of update.rebuiltPages) {
-      this.removeScenePage(phase, key);
-      const result = phase.store.get(key)!;
-      phase.pages.set(key, { result, meshes: this.installSceneMeshes(result) });
-      this.useSceneTiles(result, 1);
-      if (result.overhangs.length) {
-        phase.overhangs.set(key, result.overhangs);
-        phase.overhangList = undefined;
-      }
-      perf?.count("chunkMeshBuild", 1, { ...this.rendererDetail(), chunkKey: key, jobId: result.jobId,
-        ...result.token, durationMs: result.buildMs, cpuGeometryBufferBytes: result.byteLength });
+  private installPage(phase: ScenePhase, result: ChunkMeshResult) {
+    const key = result.chunkKey;
+    if (!result.complete || result.job.key !== key || !this.isCurrent(result.job)) return;
+    this.stageMesh(result.job, result.batches);
+    this.removeScenePage(phase, key);
+    phase.pages.set(key, { result: this.residency ? { ...result, batches: [] } : result });
+    this.useSceneTiles(result, 1);
+    if (result.overhangs.length) {
+      phase.overhangs.set(key, result.overhangs);
+      phase.overhangList = undefined;
     }
+    perf?.count("geometryVertices", result.quadCount * 4);
+    perf?.count("chunkMeshBuild", 1, { ...this.rendererDetail(), chunkKey: key, jobId: result.jobId,
+      ...result.token, durationMs: result.buildMs, cpuGeometryBufferBytes: result.byteLength });
   }
 
   private useSceneTiles(result: MeshResult, amount: number) {
-    const ids = new Set<number>();
-    for (const bucket of [result.opaque, result.transparent]) {
-      for (let at = 0; at < bucket.tileIds.length; at += 4) ids.add(bucket.tileIds[at]);
-    }
-    for (const id of ids) {
+    for (const id of result.tiles) {
       const count = (this.sceneTiles.get(id) ?? 0) + amount;
       if (count) this.sceneTiles.set(id, count);
       else this.sceneTiles.delete(id);
     }
   }
 
-  private installSceneMeshes(result: MeshResult): InstalledMesh[] {
-    if (!this.gpu || !result.bounds) return [];
-    const meshes: InstalledMesh[] = [];
-    for (const [index, bucket] of [result.opaque, result.transparent].entries()) {
-      if (!bucket.indices.length) continue;
-      const sortQuads = index === 1 && bucket.indices.length > 6;
-      const bytes = bucket.byteLength ?? bucket.positions.byteLength + bucket.colors.byteLength + bucket.uvs.byteLength +
-        bucket.tileIds.byteLength + bucket.ownerCoords.byteLength + bucket.indices.byteLength;
-      const geometry = atlasBufferGeometry(bucket, result.bounds, uploaded => {
-        if (!entry.remaining) return; // A sorted index update reuses its existing buffer.
-        this.gpuGeometryBufferBytes += uploaded;
-        entry.remaining -= uploaded;
-        if (!entry.remaining) {
-          this.pendingGpuMeshes.delete(entry);
-          entry.mesh.frustumCulled = true;
-          perf?.mark(result.kind === "chunk-base" ? "chunkMeshUpload" : "sectionCapUpload",
-            { ...this.rendererDetail(), chunkKey: result.chunkKey, jobId: result.jobId, gpuGeometryUploadedBytes: bytes });
-        }
-      }, sortQuads);
-      const mesh = new Mesh(geometry, this.atlasMaterials[index]);
-      // Upload once even if the page is offscreen so the presentation barrier can settle.
-      mesh.frustumCulled = false;
-      const entry: InstalledMesh = { mesh, kind: result.kind, bytes, remaining: bytes };
-      this.pendingGpuMeshes.add(entry);
-      if (mesh.material.transparent) {
-        if (sortQuads) {
-          const ownerPage = result.kind === "chunk-base" ? scenePageCoordsFromKey(result.chunkKey) : undefined;
-          this.transparentQuadSorts.set(mesh, { sort: createTransparentQuadSort(bucket.positions, bucket.indices, geometry.getIndex()!),
-            ownerPage });
-        }
-        this.trackTransparentMesh();
+  private stageMesh(job: JobKey, batches: readonly Batch[]) {
+    if (!this.residency) return;
+    this.uploads.set(job.jobId, batches.reduce((sum, batch) => sum + batch.byteLength - (batch.centers?.byteLength ?? 0), 0));
+    for (const batch of batches) {
+      if (!this.residency.stage(job, batch)) {
+        this.residency.assertBudget();
+        throw new Error("三维页面拒绝网格批次。");
       }
-      this.scene.add(mesh);
-      meshes.push(entry);
     }
-    return meshes;
+    if (!this.residency.complete(job)) throw new Error("三维页面未完整上传。");
   }
 
-  private transparentDistance(item: RenderItem) {
-    const center = item.geometry?.boundingSphere?.center;
-    if (center) this.transparentCenter.copy(center).applyMatrix4(item.object.matrixWorld);
-    else this.transparentCenter.setFromMatrixPosition(item.object.matrixWorld);
-    return this.transparentCenter.sub(this.camera.position).dot(this.transparentView);
+  private stageCaps(phase: ScenePhase, batches: readonly Batch[]) {
+    if (!this.residency) return;
+    const pages = new Map<ScenePageKey, Batch[]>();
+    for (const batch of batches) {
+      let parts = pages.get(batch.key);
+      if (!parts) pages.set(batch.key, parts = []);
+      parts.push(batch);
+    }
+    for (const key of new Set([...this.installedCaps.keys(), ...pages.keys()])) {
+      const job = this.meshJob(phase, key, "section-cap");
+      phase.capJobs.set(key, job);
+      this.stageMesh(job, pages.get(key) ?? []);
+    }
   }
 
-  private sortTransparentMeshes = (a: RenderItem, b: RenderItem) =>
-    a.groupOrder - b.groupOrder || a.renderOrder - b.renderOrder ||
-    this.transparentDistance(b) - this.transparentDistance(a) || a.id - b.id;
-
-  private trackTransparentMesh() {
-    if (++this.transparentMeshes === 2) this.gpu?.setTransparentSort(this.sortTransparentMeshes);
-  }
-
-  private untrackTransparentMesh(mesh: Mesh) {
-    this.transparentQuadSorts.delete(mesh);
-    if (--this.transparentMeshes === 1) this.gpu?.setTransparentSort(null);
+  private advanceMeshes(phase: ScenePhase) {
+    this.advanceShadow();
+    const residency = this.residency;
+    if (!residency) return true;
+    if (phase.deferred || this.meshError) return false;
+    for (let result = this.queue?.takeReady(); result; result = this.queue?.takeReady()) {
+      if (!this.isCurrent(result.job)) this.queue!.release(result.jobId);
+      else if (result.job.lod) this.stageMesh(result.job, result.batches);
+      else if (result.kind === "chunk-base") this.installPage(phase, result);
+      else {
+        this.stageMesh(result.job, result.batches);
+        phase.capPages!.set(result.job.key, { ...result, batches: [] });
+        this.useSceneTiles(result, 1);
+        perf?.count("sectionCapBuild", 1, { ...this.rendererDetail(), ...result.token, jobId: result.jobId,
+          durationMs: result.buildMs, cpuGeometryBufferBytes: result.byteLength });
+      }
+    }
+    const lodJobs = this.siteLodJobs;
+    const jobs = [...phase.pending.values(), ...lodJobs?.jobs() ?? [], ...phase.capJobs.values()];
+    const stats = residency.pump(performance.now());
+    const gpuPeakBytes = residency.gpuBytes;
+    if (lodJobs && (stats.uploadedBytes || jobs.length && !this.uploads.size)) {
+      perf?.mark("siteLodResidency", { ...this.rendererDetail(), peakBytes: gpuPeakBytes + residency.atlasBytes });
+    }
+    if (stats.overruns) this.maxQuads = Math.max(Math.ceil(this.maxQuads / 2), stats.recommendedMaxQuads);
+    if (this.uploads.size) this.renderSoon();
+    // A rebased spatial page may now belong to a different Unit, or become empty after an edit.
+    const installed = (job: JobKey) => job.kind === "section-cap" ? this.installedCaps : this.installedPages;
+    const ready = !this.uploads.size && (!jobs.length || residency.swap(jobs, job =>
+      (job.lod ? lodJobs!.installed : installed(job)).get(job.key)));
+    residency.assertBudget();
+    if (ready) {
+      for (const job of [...phase.pending.values(), ...phase.capJobs.values()]) {
+        if (residency.hasInstalled(job)) installed(job).set(job.key, job);
+        else installed(job).delete(job.key);
+      }
+      if (lodJobs) {
+        lodJobs.finishSwap(job => residency.hasInstalled(job));
+        if (!phase.options.siteLod) this.siteLodJobs = undefined;
+      }
+      phase.pending.clear();
+      phase.capJobs.clear();
+      if (this.initialFitPending) this.fitInitialScene();
+      const frustum = new Frustum().setFromProjectionMatrix(new Matrix4().multiplyMatrices(this.camera.projectionMatrix, this.camera.matrixWorldInverse));
+      const sphere = new Sphere();
+      for (const { result } of phase.pages.values()) {
+        if (!result.bounds) continue;
+        const { min, max } = result.bounds;
+        sphere.center.set((min.x + max.x) / 2, (min.y + max.y) / 2, (min.z + max.z) / 2);
+        sphere.radius = Math.hypot(max.x - min.x, max.y - min.y, max.z - min.z) / 2;
+        residency.setPagePriority(result.job, !!phase.options.siteLod || frustum.intersectsSphere(sphere), sphere.center.distanceTo(this.camera.position));
+      }
+      residency.sortTransparent(this.camera, phase.filter.clipBounds);
+    }
+    if (perf && stats.uploadedBytes) {
+      perf.count("gpuGeometryUploadedBytes", stats.uploadedBytes);
+      perf.mark("geometryUpload", { ...this.rendererDetail(), ...stats, gpuPeakBytes, gpuGeometryUploadedBytes: stats.uploadedBytes,
+        gpuGeometryBufferBytes: residency.gpuBytes });
+    }
+    if (!ready) return false;
+    this.gpuGeometryBufferBytes = residency.gpuBytes;
+    return true;
   }
 
   private scheduleSectionCap(phase: ScenePhase) {
@@ -615,6 +828,27 @@ export class BuildRenderer {
     const clip = filter.clipBounds;
     const containsScene = clip && sectionAxes.every(([min, max]) => clip[min] <= bounds[min] && clip[max] >= bounds[max]);
     if (!clip || containsScene || !handle.blockCount || phase.options.templatesReady === false) {
+      phase.capReady = true;
+      return;
+    }
+    if (this.queue) {
+      phase.capPages = new Map();
+      const search = intersectSectionBounds(clip, bounds);
+      const needed = new Set<ScenePageKey>();
+      if (!isEmptySectionBounds(search)) for (const key of phase.root.pageKeys()) {
+        const { px, py, pz } = scenePageCoordsFromKey(key);
+        const origin = [px * 16, py * 16, pz * 16];
+        if (sectionAxes.every(([min, max], i) => origin[i] <= search[max] && origin[i] + 15 >= search[min]) &&
+            sectionAxes.some(([min, max], i) => [clip[min], clip[max]].some(v => v >= origin[i] && v < origin[i] + 16))) {
+          needed.add(key);
+        }
+      }
+      for (const key of new Set([...needed, ...this.installedCaps.keys()])) {
+        const job = this.meshJob(phase, key, "section-cap");
+        phase.capJobs.set(key, job);
+        if (needed.has(key)) this.queue.submit(job, 1e6);
+        else this.stageMesh(job, []);
+      }
       phase.capReady = true;
       return;
     }
@@ -630,8 +864,8 @@ export class BuildRenderer {
 
   private installSectionCap(phase: ScenePhase, result: SectionCapMeshResult) {
     if (this.scenePhase !== phase || result.jobId !== phase.capJobId || !isMeshResultCurrent(phase.token, result)) return;
-    phase.cap = result;
-    phase.capMeshes = this.installSceneMeshes(result);
+    this.stageCaps(phase, result.batches);
+    phase.cap = this.residency ? { ...result, batches: [] } : result;
     this.useSceneTiles(result, 1);
     phase.capReady = true;
     perf?.count("sectionCapBuild", 1, { ...this.rendererDetail(), ...result.token, jobId: result.jobId,
@@ -674,14 +908,15 @@ export class BuildRenderer {
     const phase = this.scenePhase;
     const controller = this.shadowController;
     this.activeShadowRequest = undefined;
+    this.shadowWork = undefined;
     if (!phase) return;
     this.sceneNeedsDraw = true;
     const visible = phase.filter.display.showGround && phase.filter.display.showShadow;
     this.sceneShadowReady = !visible && !this.clipDragging;
     this.shadow.visible = false;
-    if (!visible && controller !== this.defaultShadowController) return;
+    if (!visible && (phase.options.siteLod || controller !== this.defaultShadowController)) return;
     const request: BuildShadowRequest = {
-      handle: phase.handle, filter: phase.filter, token: phase.token, size: phase.size, dragging: this.clipDragging,
+      handle: phase.root, filter: phase.filter, token: phase.token, size: phase.size, dragging: this.clipDragging,
       previews: phase.options.previews, resolveTemplate: phase.options.resolveTemplate, mayHaveTemplate: phase.options.mayHaveTemplate,
       publish: result => {
         if (this.activeShadowRequest !== request || this.scenePhase !== phase) return false;
@@ -702,21 +937,37 @@ export class BuildRenderer {
   }
 
   private updateCachedSceneShadow(request: BuildShadowRequest) {
+    this.shadowWork = this.projectSceneShadow(request);
+    this.advanceShadow();
+  }
+
+  private advanceShadow() {
+    if (!this.shadowWork) return;
+    if (this.shadowWork.next().done) this.shadowWork = undefined;
+    else this.renderSoon();
+  }
+
+  private *projectSceneShadow(request: BuildShadowRequest) {
     const cache = this.groundShadowCache;
     const previousVersion = cache.shadowVersion;
     const { token, filter } = request;
     // Strip UI-only display toggles (showGrid/showSelection/showPreview) so toggling them reuses the cached ground shadow.
     const shadowFilterKey = JSON.stringify([filter.include, filter.exclude]);
     const input = { ...request, filterKey: shadowFilterKey, filterVersion: 0,
+      contentId: this.scenePhase!.contentId, templateVersion: this.scenePhase!.options.templateVersion,
       clipKey: token.clipKey, materialVersion: this.shadowSourceVersion };
-    if (request.dragging) cache.beginClipDrag();
-    const frame = request.dragging ? cache.update(input) : cache.endClipDrag(input);
-    if (!frame) return;
+    const frame = yield* cache.frames(input, request.dragging);
     const visible = filter.display.showGround && filter.display.showShadow;
-    if (visible && frame.shadowVersion !== this.cachedShadowCanvasVersion && cache.drawToCanvas(this.sceneShadowCanvas)) {
+    if (visible && request.handle.blockCount && frame.shadowVersion !== this.cachedShadowCanvasVersion && cache.drawToCanvas(this.sceneShadowCanvas)) {
       this.cachedShadowCanvasVersion = frame.shadowVersion;
     }
-    const canvas = visible && this.cachedShadowCanvasVersion === frame.shadowVersion ? this.sceneShadowCanvas : undefined;
+    const canvas = visible && request.handle.blockCount && this.cachedShadowCanvasVersion === frame.shadowVersion ? this.sceneShadowCanvas : undefined;
+    if (!request.handle.blockCount && this.sceneShadowTextureVersion !== undefined) {
+      this.sceneShadowCanvas.width = 1;
+      this.sceneShadowCanvas.height = 1;
+      this.setShadowImage(this.sceneShadowCanvas);
+      this.sceneShadowTextureVersion = undefined;
+    }
     if (perf && previousVersion !== frame.shadowVersion) {
       const { lastRecalcMs: durationMs } = cache.metrics;
       perf.count("shadowCpuMs", durationMs);
@@ -725,30 +976,19 @@ export class BuildRenderer {
     request.publish({ version: frame.shadowVersion, ready: cache.isStable, canvas });
   }
 
-  private sceneReadiness(phase: ScenePhase, uploading: Iterable<InstalledMesh>): PresentedToken["ready"] {
-    let geometry = phase.options.templatesReady !== false;
-    let clip = phase.capReady;
-    for (const mesh of uploading) {
-      if (mesh.kind === "chunk-base") geometry = false;
-      else clip = false;
-    }
+  private sceneReadiness(phase: ScenePhase): PresentedToken["ready"] {
+    const geometry = phase.options.templatesReady !== false && !phase.pending.size && !this.siteLodJobs?.pending && !phase.deferred && !this.meshError;
+    const clip = phase.capReady && !phase.capJobs.size;
     const material = phase.options.templatesReady !== false && phase.options.materialReady !== false &&
       !Array.from(this.textures.pendingLogicalTileIds).some(id => this.sceneTiles.has(id));
     return { geometry, clip: geometry && clip, material, shadow: this.sceneShadowReady };
   }
 
   private publishSceneFrame(phase: ScenePhase) {
-    const uploading = this.mode === "webgl" ? this.pendingGpuMeshes : [];
-    const token: PresentedToken = { ...phase.token, ready: this.sceneReadiness(phase, uploading) };
-    const source = phase.queries;
-    const pageOverrides = new Map<ScenePageKey, SectionSceneLookup | undefined>();
-    const lookup: SectionSceneLookup = { token, blockAt(x, y, z) {
-      const key = scenePageKey(scenePageCoords(x, y, z));
-      const page = pageOverrides.has(key) ? pageOverrides.get(key) : source.get(key);
-      return page?.blockAt(x, y, z);
-    } };
+    const token: PresentedToken = { ...phase.token, ready: this.sceneReadiness(phase) };
+    const lookup = phase.root;
     this.sceneNeedsDraw = false;
-    this.sceneFrame = { token, filter: phase.filter, lookup, pageOverrides, source, resolver: phase.resolver, size: phase.size,
+    this.sceneFrame = { token, filter: phase.filter, lookup, resolver: phase.resolver, size: phase.size,
       bounds: phase.bounds, overhangs: phase.overhangList ??= [...phase.overhangs.values()].flat(),
       camera: this.camera.clone(), width: this.width, height: this.height };
     for (const waiter of this.readyWaiters) if (isPresentedReady(phase.token, token, waiter.requirements)) waiter.resolve(token);
@@ -762,12 +1002,13 @@ export class BuildRenderer {
     const phase = this.scenePhase;
     if (phase) {
       this.cancelSectionCap(phase);
-      for (const key of phase.pages.keys()) this.removeScenePage(phase, key);
-      this.removeSceneMeshes(phase.capMeshes);
+
       this.sceneTiles.clear();
       this.textures.resetLogical();
       this.drawnAtlasVersion = undefined;
     }
+    this.stopResidency();
+    this.shadowWork = undefined;
     this.scenePhase = this.sceneFrame = this.activeShadowRequest = undefined;
     this.rejectWaiters(new Error("The scene presentation ended"));
   }
@@ -782,12 +1023,22 @@ export class BuildRenderer {
     const interval = Math.max(1, Math.ceil(Math.max(size.width, size.length) / 128));
     for (let x = 0; x <= size.width; x += interval) lines.push(x, shadowLevel + 0.002, 0, x, shadowLevel + 0.002, size.length);
     for (let z = 0; z <= size.length; z += interval) lines.push(0, shadowLevel + 0.002, z, size.width, shadowLevel + 0.002, z);
+    if (size.width % interval) lines.push(size.width, shadowLevel + 0.002, 0, size.width, shadowLevel + 0.002, size.length);
+    if (size.length % interval) lines.push(0, shadowLevel + 0.002, size.length, size.width, shadowLevel + 0.002, size.length);
     this.grid.geometry = new BufferGeometry().setAttribute("position", new Float32BufferAttribute(lines, 3));
   }
 
   private get contextLost() { return this.gpu?.getContext().isContextLost(); }
 
+  private fitInitialScene() {
+    const { width, height, length } = this.size;
+    const bounds = this.visibleBounds();
+    const useFocus = bounds || width === 100 && height === 100 && length === 100;
+    this.fit(undefined, useFocus ? initialFocus(this.size, bounds ?? null) : undefined);
+  }
+
   fit(face?: ViewFace, focus?: BuildVolume) {
+    this.initialFitPending = false;
     this.pose = undefined;
     this.focus = focus;
     this.viewFace = face;
@@ -850,8 +1101,8 @@ export class BuildRenderer {
     const colors = this.getLightingColors();
     this.scene.background = new Color(colors.background);
     this.ground.material.color.set(colors.ground);
-    for (const material of this.atlasMaterials) material.color.set(colors.blocks);
-    this.canvasRenderer.resetAtlases();
+    setAtlasColor(this.atlasUniforms, colors.blocks);
+    this.canvasRenderer?.resetAtlases();
     this.renderSoon();
   }
 
@@ -895,12 +1146,13 @@ export class BuildRenderer {
   }
 
   setHaze(amount: number) {
+    this.haze = amount;
     const { eye, target } = this.cameraPose();
     const distance = Math.hypot(eye.x - target.x, eye.y - target.y, eye.z - target.z);
     const span = Math.max(this.size.width, this.size.height, this.size.length, distance);
     const near = Math.max(1, distance * (1 - 0.65 * amount));
     this.scene.fog = amount > 0 ? new Fog(this.getLightingColors().background, near, near + span * (3 - 2.4 * amount)) : null;
-    this.canvasRenderer.resetAtlases();
+    this.canvasRenderer?.resetAtlases();
     this.renderSoon();
   }
 
@@ -1008,6 +1260,7 @@ export class BuildRenderer {
   }
 
   restoreFrame(frame: Pick<ReturnType<BuildRenderer["captureFrame"]>, "orbit" | "cameraPose" | "focus">) {
+    this.initialFitPending = false;
     const { target, viewFace, yaw, pitch, distance, fitDistance, viewFov, hasPose } = frame.orbit;
     this.target.set(target.x, target.y, target.z);
     this.viewFace = viewFace;
@@ -1024,6 +1277,7 @@ export class BuildRenderer {
   }
 
   showPose(pose: RendererPose) {
+    this.initialFitPending = false;
     this.pose = pose;
     this.viewFace = undefined;
     this.setHover(null);
@@ -1031,6 +1285,7 @@ export class BuildRenderer {
   }
 
   private resumeOrbit() {
+    this.initialFitPending = false;
     if (!this.pose) return;
     const pose = this.pose;
     const direction = poseDirection(pose).negate();
@@ -1051,7 +1306,7 @@ export class BuildRenderer {
     const { x, y, z } = position;
     const phase = this.scenePhase;
     if (!phase?.filter.display.showSelection) return false;
-    const block = phase.queries.get(scenePageKey(scenePageCoords(x, y, z)))?.blockAt(x, y, z);
+    const block = phase.root.blockAt(x, y, z);
     return Boolean(block && !isVoxelAir(block.state) && isBlockVisibleInFilter(block, phase.filter));
   }
 
@@ -1141,7 +1396,8 @@ export class BuildRenderer {
     this.perspective.near = pose ? 0.025 : Math.max(0.025, offset / 15000);
     const far = pose
       ? Math.hypot(pose.eye.x, pose.eye.y, pose.eye.z) + Math.hypot(this.size.width, this.size.height, this.size.length) + 1
-      : offset + this.fitDistance * 4 + this.size.height;
+      : offset + Math.max(this.fitDistance * 4 + this.size.height,
+        Math.hypot(this.size.width, this.size.height, this.size.length) + this.target.length());
     this.perspective.far = far;
     this.orthographic.left = -span * aspect;
     this.orthographic.right = span * aspect;
@@ -1160,6 +1416,9 @@ export class BuildRenderer {
     }
     this.camera.updateProjectionMatrix();
     this.camera.updateMatrixWorld();
+    if (this.haze) this.setHaze(this.haze);
+    const target = pose ? pose.target : this.target;
+    this.scenePhase?.options.siteLod?.onTarget?.([target.x,target.y,target.z]);
     this.onOrientation(direction, new Vector3().setFromMatrixColumn(this.camera.matrixWorld, 0), new Vector3().setFromMatrixColumn(this.camera.matrixWorld, 1));
     this.renderSoon();
   };
@@ -1180,11 +1439,11 @@ export class BuildRenderer {
     this.height = height;
     this.ratio = ratio;
     this.sceneFrame = undefined;
-    this.fitDistance = this.distanceForFrame();
+    this.fitDistance = this.distanceForFrame(this.focus);
     this.distance = this.fitDistance * zoom;
     this.gpu?.setPixelRatio(ratio);
     this.gpu?.setSize(width, height, false);
-    this.canvasRenderer.resize(width, height, ratio);
+    this.canvasRenderer?.resize(width, height, ratio);
     this.updateCamera();
   }
 
@@ -1195,29 +1454,40 @@ export class BuildRenderer {
     }
     this.gpuGeometryBufferBytes = 0;
     this.sceneFrame = undefined;
-    this.prepareSceneReupload();
-    if (this.fallBackToCanvas()) this.renderSoon();
+    const error = new Error("WebGL context unavailable after context loss");
+    this.captureQueue.reject(error);
+    this.rejectWaiters(error);
+    this.stopResidency();
+    this.canvasRenderer ??= new CanvasBuildRenderer(this.fallbackCanvas);
+    this.canvasRenderer.resize(this.width, this.height, this.ratio);
+    const software = !this.scenePhase?.options.siteLod?.tiles.size && this.canvasRenderer.available && (this.scenePhase?.root.blockCount ?? 0) <= 100_000;
+    this.mode = software ? "canvas" : "unavailable";
+    this.onMode(this.mode);
+    if (software) this.rebuildAfterLoss();
   };
 
-  private fallBackToCanvas() {
-    this.mode = this.canvasRenderer.available ? "canvas" : "unavailable";
-    this.onMode(this.mode);
-    if (this.mode === "canvas") return true;
-    const error = new Error("The renderer is unavailable");
-    this.rejectWaiters(error);
-    this.captureQueue.reject(error);
-    return false;
+  private stopResidency() {
+    this.epoch++;
+    this.siteLodJobs?.dispose();
+    this.siteLodJobs = undefined;
+    this.queue?.dispose();
+    this.queue = undefined;
+    this.uploads.clear();
+    this.installedPages.clear();
+    this.installedCaps.clear();
+    this.residency?.group.removeFromParent();
+    this.residency?.dispose();
+    this.residency = undefined;
+    this.dirty.dispose();
   }
 
-  private prepareSceneReupload() {
+  private rebuildAfterLoss() {
     const phase = this.scenePhase;
     if (!phase) return;
-    const meshes = [...Array.from(phase.pages.values(), page => page.meshes).flat(), ...phase.capMeshes];
-    for (const entry of meshes) {
-      entry.remaining = entry.bytes;
-      entry.mesh.frustumCulled = false;
-      this.pendingGpuMeshes.add(entry);
-    }
+    this.cancelSectionCap(phase);
+    this.sceneTiles.clear();
+    this.scenePhase = undefined;
+    this.setSceneQuery(phase.root, phase.token, { ...phase.options, filter: phase.filter, refit: false });
   }
 
   private onContextRestore = () => {
@@ -1229,7 +1499,9 @@ export class BuildRenderer {
     this.sceneNeedsDraw = true;
     this.shadowTexture.needsUpdate = true;
     this.mode = "webgl";
+    this.startResidency(this.gpu);
     this.onMode(this.mode);
+    this.rebuildAfterLoss();
     this.renderSoon();
   };
 
@@ -1260,18 +1532,31 @@ export class BuildRenderer {
     return !this.disposed && this.width > 0 && this.height > 0 && this.mode !== "unavailable";
   }
 
+  private proxyCaptureError() {
+    if (this.scenePhase?.options.siteLod?.tiles.size || this.installedLod?.size) {
+      return new Error("代理页不能用于审批或截图，请切换到精确范围。");
+    }
+  }
+
   private advanceCapture() {
     const phase = this.scenePhase;
     if (!phase || !this.canDraw) return;
     this.advanceSectionCap(phase);
     if (!this.captureQueue.waiting) return;
+    const proxyError = this.proxyCaptureError();
+    if (proxyError) {
+      this.captureQueue.reject(proxyError);
+      return;
+    }
     if (phase.capSession) {
       this.captureQueue.schedule();
       return;
     }
     // The final draw submits pending WebGL uploads. All other stages can wait on their producers.
-    const candidate = { ...phase.token, ready: this.sceneReadiness(phase, []) };
+    if (!this.advanceMeshes(phase)) return;
+    const candidate = { ...phase.token, ready: this.sceneReadiness(phase) };
     if (!isPresentedReady(phase.token, candidate, captureRequirements)) return;
+    const release = this.residency?.pin(Array.from(this.sceneMeshResults(phase), result => result.job));
     try {
       this.readFrame(this.drawFrame(false), canvas => {
         const token = this.presentedToken;
@@ -1281,21 +1566,29 @@ export class BuildRenderer {
         this.captureQueue.deliver({ canvas, token });
       });
     } finally {
+      release?.();
       if (this.observer) this.renderSoon();
     }
   }
 
   renderNow(overlays = true) {
+    const proxyError = !overlays && this.proxyCaptureError();
+    if (proxyError) throw proxyError;
     this.cancelDisplayFrame();
     if (!this.canDraw) return null;
     try {
       const phase = this.scenePhase;
       if (phase) this.advanceSectionCap(phase);
+      if (phase && !this.advanceMeshes(phase)) {
+        if (phase.capSession) this.renderSoon();
+        return null;
+      }
       const canvas = this.drawFrame(overlays);
       if (phase?.capSession) this.renderSoon();
       return overlays || this.isReadableFrame(canvas) ? canvas : null;
     } catch (reason) {
-      this.captureQueue.reject(reason);
+      if (this.retrySiteLod(reason)) return null;
+      this.failMesh(reason);
       throw reason;
     }
   }
@@ -1306,14 +1599,13 @@ export class BuildRenderer {
       const layout = this.textures.atlasLayout;
       const atlasVersion = layout.atlasVersion;
       if (this.mode === "webgl" && this.gpu &&
-          Math.max(layout.textureWidth, layout.textureHeight) > this.gpu.capabilities.maxTextureSize && !this.fallBackToCanvas()) return null;
+          Math.max(layout.textureWidth, layout.textureHeight) > this.gpu.capabilities.maxTextureSize) throw new Error("图集超出显卡纹理尺寸限制。");
       if (phase.token.atlasVersion !== atlasVersion) {
         phase.token = { ...phase.token, atlasVersion };
-        phase.store.updateView(phase.token);
       }
       if (this.drawnAtlasVersion !== atlasVersion) {
         this.drawnAtlasVersion = atlasVersion;
-        this.canvasRenderer.resetAtlases();
+        this.canvasRenderer?.resetAtlases();
         setAtlasTextures(this.atlasUniforms, this.textures);
       }
     }
@@ -1321,49 +1613,21 @@ export class BuildRenderer {
     const lines = [this.selection, this.region, this.hover];
     const gpu = this.gpu;
     if (this.mode === "webgl" && gpu) {
-      if (this.transparentQuadSorts.size || this.transparentMeshes >= 2) {
-        this.camera.getWorldDirection(this.transparentView);
-      }
-      if (this.transparentQuadSorts.size) {
-        this.transparentProjScreen.multiplyMatrices(this.camera.projectionMatrix, this.camera.matrixWorldInverse);
-        this.transparentFrustum.setFromProjectionMatrix(this.transparentProjScreen);
-        const clip = boxFromClip(phase?.filter.clipBounds ?? null);
-        const toPage = ({ x, y, z }: BuildPosition) => {
-          const { px, py, pz } = scenePageCoords(x, y, z);
-          return { x: px, y: py, z: pz };
-        };
-        const pageClip = clip && clipBoundsFromBox({ min: toPage(clip.min), max: toPage(clip.max) });
-        for (const [mesh, { sort, ownerPage }] of this.transparentQuadSorts) {
-          const box = mesh.geometry.boundingBox;
-          if (box && !this.transparentFrustum.intersectsBox(box)) continue;
-          if (ownerPage && !isOwnerInsideClip({ x: ownerPage.px, y: ownerPage.py, z: ownerPage.pz }, pageClip)) continue;
-          sort(this.transparentView);
-        }
-      }
       const visibility = lines.map(line => line.visible);
       if (!overlays) lines.forEach(line => { line.visible = false; });
       const previousFrame = perf ? gpu.info.render.frame : undefined;
-      const previousGpuGeometryBufferBytes = perf ? this.gpuGeometryBufferBytes : 0;
       try { gpu.render(this.scene, this.camera); }
       finally { lines.forEach((line, i) => { line.visible = visibility[i]; }); }
       if (this.contextLost) return null;
       const measurement = perf && gpu.info.render.frame !== previousFrame ? perf : undefined;
-      if (measurement) {
-        // Upload callbacks account for the byte lengths submitted to WebGL buffers.
-        const gpuGeometryUploadedBytes = this.gpuGeometryBufferBytes - previousGpuGeometryBufferBytes;
-        if (gpuGeometryUploadedBytes > 0) {
-          measurement.count("gpuGeometryUploadedBytes", gpuGeometryUploadedBytes);
-          measurement.mark("geometryUpload", { ...this.rendererDetail(), gpuGeometryUploadedBytes, gpuGeometryBufferBytes: this.gpuGeometryBufferBytes });
-        }
-      }
       if (phase) this.publishSceneFrame(phase);
       if (measurement) this.recordRender("webgl", gpu.info.render.calls, overlays);
       return this.webglCanvas;
     }
     if (!phase) return null;
     const measurement = perf ? { drawCalls: 0 } : undefined;
-    const source = { size: phase.size, meshes: this.sceneMeshResults(phase), layout: this.textures.atlasLayout, bounds: phase.filter.clipBounds };
-    this.canvasRenderer.draw(this.camera, source, this.textures.atlasCanvas,
+    const source = { capture: !overlays, size: phase.size, meshes: this.sceneMeshResults(phase), layout: this.textures.atlasLayout, bounds: phase.filter.clipBounds };
+    this.canvasRenderer!.draw(this.camera, source, this.textures.atlasCanvas,
       this.shadow.visible ? this.shadowTexture.image : null, overlays ? lines : [], this.grid, this.getLightingColors(),
       this.scene.fog instanceof Fog ? this.scene.fog : null, this.ground.visible, this.palette?.shade ?? shadeColor, measurement);
     this.publishSceneFrame(phase);
@@ -1374,23 +1638,26 @@ export class BuildRenderer {
   private *sceneMeshResults(phase: ScenePhase) {
     for (const page of phase.pages.values()) yield page.result;
     if (phase.cap) yield phase.cap;
+    yield* phase.capPages?.values() ?? [];
   }
 
   private sceneMetrics(phase: ScenePhase) {
     const metrics = { vertices: 0, cpuGeometryBufferBytes: 0, cpuGeometryPositionBytes: 0, cpuGeometryColorBytes: 0,
       cpuGeometryUvBytes: 0, cpuGeometryIndexBytes: 0, cpuGeometryTileIdBytes: 0, cpuGeometryOwnerBytes: 0 };
     for (const result of this.sceneMeshResults(phase)) {
-      metrics.cpuGeometryBufferBytes += result.byteLength;
-      for (const bucket of [result.opaque, result.transparent]) {
-        metrics.vertices += bucket.positions.length / 3;
-        metrics.cpuGeometryPositionBytes += bucket.positions.byteLength;
-        metrics.cpuGeometryColorBytes += bucket.colors.byteLength;
-        metrics.cpuGeometryUvBytes += bucket.uvs.byteLength;
-        metrics.cpuGeometryIndexBytes += bucket.indices.byteLength;
-        metrics.cpuGeometryTileIdBytes += bucket.tileIds.byteLength;
-        metrics.cpuGeometryOwnerBytes += bucket.ownerCoords.byteLength;
+      metrics.vertices += result.quadCount * 4;
+      for (const batch of result.batches) {
+        const n = batch.quadCount * 4;
+        metrics.cpuGeometryBufferBytes += batch.byteLength;
+        metrics.cpuGeometryPositionBytes += n * (batch.layout === "P16" ? 6 : 12);
+        metrics.cpuGeometryColorBytes += n * (batch.layout === "P16" ? 2 : 6);
+        metrics.cpuGeometryUvBytes += n * (batch.layout === "P16" ? 4 : 8);
+        metrics.cpuGeometryIndexBytes += batch.indices.byteLength;
+        metrics.cpuGeometryTileIdBytes += n * (batch.layout === "P16" ? 2 : 4);
+        metrics.cpuGeometryOwnerBytes += n * 2;
       }
     }
+    if (this.residency) metrics.cpuGeometryBufferBytes = this.residency.cpuBytes;
     return metrics;
   }
 
@@ -1424,17 +1691,39 @@ export class BuildRenderer {
         sameMeasuredScene(prior, token)) return;
     this.measuredGeometryToken = token;
     const metrics = this.sceneMetrics(phase);
-    perf.mark("geometryFrame", { ...token, ...this.rendererDetail(), drawnAt: performance.now(), drawCalls,
+    perf.mark("geometryFrame", { ...token, ...this.rendererDetail(), atlasBytes: this.textures.logicalTextureBytes,
+      shadowBytes: this.shadow.visible ? this.shadowSource.width * this.shadowSource.height * 4 : 0, drawnAt: performance.now(), drawCalls,
       vertices: metrics.vertices, cpuGeometryBufferBytes: metrics.cpuGeometryBufferBytes,
       ...(renderer === "webgl" ? { gpuGeometryBufferBytes: this.gpuGeometryBufferBytes } : {}),
       templatesReady: true, templateCount: phase.options.templateCount ?? 0, templateDataVersion: phase.options.templateDataVersion });
   }
 
   visibleBounds(): BuildVolume | undefined {
-    if (this.scenePhase) {
+    const phase = this.scenePhase;
+    if (phase) {
       const min = new Vector3(Infinity, Infinity, Infinity);
       const max = new Vector3(-Infinity, -Infinity, -Infinity);
-      for (const { result: { bounds } } of this.scenePhase.pages.values()) {
+      for (const { origin, uCellScale } of phase.options.siteLod?.tiles.values() ?? []) {
+        const p = new Vector3(...origin);
+        min.min(p);
+        max.max(p.addScalar(16*uCellScale));
+      }
+      // Detached camera fitting can ask for the bounds immediately after submission.
+      // Read only the fixed root, without building a second mesh or allocating tiles.
+      if (!this.observer && this.queue && phase.pending.size && !this.initialFitPending) {
+        const mask = { ...phase.filter, clipBounds: null };
+        phase.root.forEachBlock(block => {
+          if (!isBlockVisibleInFilter(block, mask)) return;
+          for (const box of phase.resolver.resolve(block)?.boxes ?? []) {
+            min.x = Math.min(min.x, block.x + box.min[0]);
+            min.y = Math.min(min.y, block.y + box.min[1]);
+            min.z = Math.min(min.z, block.z + box.min[2]);
+            max.x = Math.max(max.x, block.x + box.max[0]);
+            max.y = Math.max(max.y, block.y + box.max[1]);
+            max.z = Math.max(max.z, block.z + box.max[2]);
+          }
+        });
+      } else for (const { result: { bounds } } of phase.pages.values()) {
         if (!bounds) continue;
         const a = bounds.min, b = bounds.max;
         min.set(Math.min(min.x, a.x), Math.min(min.y, a.y), Math.min(min.z, a.z));
@@ -1457,9 +1746,9 @@ export class BuildRenderer {
   }
 
   async snapshot() {
-    const canvas = this.renderNow(false);
-    this.renderSoon();
-    return this.readFrame(canvas, encodeCanvasPng, "当前视图无法生成快照。");
+    if (this.mode === "webgl" && this.contextLost) throw new Error("当前视图无法生成快照。");
+    if (this.scenePhase) return this.captureReadback(canvas => encodeCanvasPng(canvas));
+    return this.readFrame(this.renderNow(false), encodeCanvasPng, "当前视图无法生成快照。");
   }
 
   /** Capture untextured layout geometry through the same camera as voxel review. */
@@ -1481,6 +1770,8 @@ export class BuildRenderer {
   }
 
   private renderModel<T>(model: Object3D, capture: (canvas: HTMLCanvasElement) => T, background = this.scene.background): T {
+    const proxyError = this.proxyCaptureError();
+    if (proxyError) throw proxyError;
     if (this.disposed || this.mode !== "webgl" || !this.gpu || this.contextLost) throw new Error("低模预览需要 WebGL。");
     const scene = new Scene();
     scene.background = background;
@@ -1520,7 +1811,6 @@ export class BuildRenderer {
         gpuReleasedGeometryBufferBytes: this.gpuGeometryBufferBytes });
     }
     this.clearScenePhase();
-    for (const material of this.atlasMaterials) material.dispose();
     this.observer?.disconnect();
     if (this.observer) window.removeEventListener("resize", this.resize);
     this.cancelDisplayFrame();
@@ -1570,249 +1860,4 @@ function selectionGeometry() {
   const edges = new EdgesGeometry(cube);
   cube.dispose();
   return edges;
-}
-
-type ScreenPoint = { x: number; y: number; depth: number };
-type Project = (x: number, y: number, z: number) => ScreenPoint | null;
-type CanvasTile = { tileX: number; tileY: number; spriteSize: number };
-type CanvasFace = CanvasTile & { points: ScreenPoint[]; pixels: Vector2[]; shade: number; depth: number; transparent: boolean };
-type CanvasRenderMetrics = { drawCalls: number };
-type CanvasGeometrySource = { size: Size; meshes: Iterable<MeshResult>; layout: AtlasLayout; bounds: ClipBounds | null };
-
-class CanvasBuildRenderer {
-  private readonly ctx: CanvasRenderingContext2D | null;
-  private readonly shadedTiles = new Map<string, HTMLCanvasElement>();
-  private width = 0;
-  private height = 0;
-  private ratio = 1;
-
-  constructor(private readonly canvas: HTMLCanvasElement) {
-    this.ctx = canvas.getContext("2d", { alpha: false });
-  }
-
-  get available() { return Boolean(this.ctx); }
-
-  resize(width: number, height: number, ratio: number) {
-    this.width = width;
-    this.height = height;
-    this.ratio = ratio;
-    this.canvas.width = Math.round(width * ratio);
-    this.canvas.height = Math.round(height * ratio);
-  }
-
-  resetAtlases() { this.shadedTiles.clear(); }
-
-  draw(camera: PerspectiveCamera | OrthographicCamera, geometry: CanvasGeometrySource, atlas: HTMLCanvasElement, shadow: HTMLCanvasElement | null,
-    lines: LineSegments[], grid: LineSegments, colors: (typeof lightingColors)[StructureLighting], fog: Fog | null, showGround: boolean,
-    shadeInk: string, metrics?: CanvasRenderMetrics) {
-    if (!this.ctx) return;
-    const ctx = this.ctx;
-    ctx.setTransform(this.ratio, 0, 0, this.ratio, 0, 0);
-    ctx.fillStyle = colors.background;
-    ctx.fillRect(0, 0, this.width, this.height);
-    if (metrics) metrics.drawCalls++;
-    const projected = new Vector3();
-    const fromCamera = new Vector3();
-    const view = new Vector3().setFromMatrixColumn(camera.matrixWorld, 2);
-    const project: Project = (x, y, z) => {
-      fromCamera.set(x, y, z).sub(camera.position);
-      const depth = -fromCamera.dot(view);
-      if (depth <= camera.near) return null;
-      projected.set(x, y, z).project(camera);
-      return { x: this.width * (projected.x + 1) / 2, y: this.height * (1 - projected.y) / 2, depth };
-    };
-    const { width, length } = geometry.size;
-    const ground = [project(0, groundLevel, 0), project(width, groundLevel, 0), project(width, groundLevel, length), project(0, groundLevel, length)];
-    if (showGround && camera.position.y > groundLevel && ground.every(isPoint)) {
-      polygon(ctx, ground);
-      ctx.fillStyle = colors.ground;
-      ctx.fill();
-      if (metrics) metrics.drawCalls++;
-      if (shadow) {
-        const shades = [new Vector2(0, 0), new Vector2(shadow.width, 0), new Vector2(shadow.width, shadow.height), new Vector2(0, shadow.height)];
-        drawProjectedQuad(ctx, shadow, ground, shades, true, metrics);
-      }
-    }
-    this.drawEdges(grid, project, metrics);
-    const faces: CanvasFace[] = [];
-    const a = new Vector3();
-    const b = new Vector3();
-    const c = new Vector3();
-    const toward = new Vector3();
-    const corners = [0, 1, 2, 3];
-    const normal = camera instanceof OrthographicCamera ? view : toward;
-    const { bounds: clip, layout: { slots } } = geometry;
-    const viewport = new Box2(new Vector2(0, 0), new Vector2(this.width, this.height));
-    const faceBounds = new Box2();
-    const screen = new Vector2();
-    const collect = ({ positions, uvs, colors, tileIds, ownerCoords }: MeshBucketBuffers, transparent: boolean) => {
-      const shadeScale = colors instanceof Uint8Array ? 1 / 255 : 1;
-      for (let at = 0; at < positions.length / 3; at += 4) {
-        const offset = at * 3;
-        if (!isOwnerInsideClip({ x: ownerCoords[offset], y: ownerCoords[offset + 1], z: ownerCoords[offset + 2] }, clip)) continue;
-        a.set(positions[offset], positions[offset + 1], positions[offset + 2]);
-        b.set(positions[offset + 3], positions[offset + 4], positions[offset + 5]).sub(a);
-        c.set(positions[offset + 9], positions[offset + 10], positions[offset + 11]).sub(a);
-        toward.copy(camera.position).sub(a);
-        if (b.cross(c).dot(normal) <= 1e-9) continue;
-        const points = corners.map(corner => {
-          const vertex = offset + corner * 3;
-          return project(positions[vertex], positions[vertex + 1], positions[vertex + 2]);
-        });
-        if (!points.every(isPoint)) continue;
-        faceBounds.makeEmpty();
-        for (const { x, y } of points) faceBounds.expandByPoint(screen.set(x, y));
-        if (!viewport.intersectsBox(faceBounds)) continue;
-        const { x: tileX, y: tileY, width: spriteSize } = slots[tileIds[at]] ?? slots[0];
-        const pixels = corners.map(corner => {
-          const i = (at + corner) * 2;
-          return new Vector2(spriteSize * Math.max(0, Math.min(1, uvs[i])), spriteSize * Math.max(0, Math.min(1, uvs[i + 1])));
-        });
-        faces.push({ points, pixels, tileX, tileY, spriteSize, shade: colors[offset] * shadeScale, transparent,
-          depth: points.reduce((sum, point) => sum + point.depth, 0) / 4 });
-      }
-    };
-    for (const { opaque, transparent } of geometry.meshes) {
-      collect(opaque, false);
-      collect(transparent, true);
-    }
-    faces.sort((a, b) => b.depth - a.depth || Number(a.transparent) - Number(b.transparent));
-    for (const face of faces) {
-      let haze = 0;
-      if (fog) {
-        const t = Math.min(1, Math.max(0, (face.depth - fog.near) / (fog.far - fog.near)));
-        // Quantize the tint in the Canvas fallback to bound the number of cached atlases.
-        haze = Math.round(4 * t * t * (3 - 2 * t)) / 4;
-      }
-      const shade = face.shade * colors.shade;
-      const shaded = shade < 1 || haze > 0;
-      const tile = shaded ? this.shadedTile(atlas, face, shade, haze, colors.background, shadeInk) : atlas;
-      const { tileX, tileY } = shaded ? shadedTileOrigin : face;
-      if (tile) drawProjectedQuad(ctx, tile, face.points, face.pixels, false, metrics, !face.transparent, face.spriteSize, tileX, tileY);
-    }
-    for (const line of lines) this.drawEdges(line, project, metrics);
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
-  }
-
-  private shadedTile(atlas: HTMLCanvasElement, { tileX, tileY, spriteSize }: CanvasTile, shade: number, haze: number, fogColor: string, shadeInk: string) {
-    const key = `${tileX}:${tileY}:${shade}:${haze}`;
-    const cached = this.shadedTiles.get(key);
-    if (cached) return cached;
-    // Give Canvas a tile-local source so its nearest sampling is independent of atlas placement.
-    const size = spriteSize + 2;
-    const result = document.createElement("canvas");
-    result.width = result.height = size;
-    const ctx = result.getContext("2d");
-    if (!ctx) return;
-    ctx.drawImage(atlas, tileX - 1, tileY - 1, size, size, 0, 0, size, size);
-    ctx.globalCompositeOperation = "source-atop";
-    if (shade < 1) {
-      ctx.globalAlpha = 1 - shade ** 0.45;
-      ctx.fillStyle = shadeInk;
-      ctx.fillRect(0, 0, size, size);
-    }
-    if (haze) {
-      ctx.globalAlpha = haze;
-      ctx.fillStyle = fogColor;
-      ctx.fillRect(0, 0, size, size);
-    }
-    if (this.shadedTiles.size >= 512) this.shadedTiles.delete(this.shadedTiles.keys().next().value!);
-    this.shadedTiles.set(key, result);
-    return result;
-  }
-
-  private drawEdges(edges: LineSegments, project: Project, metrics?: CanvasRenderMetrics) {
-    if (!this.ctx || !edges.visible) return;
-    const ctx = this.ctx;
-    const { x, y, z } = edges.position;
-    const vertices = edges.geometry.getAttribute("position");
-    ctx.beginPath();
-    for (let index = 0; index < vertices.count; index += 2) {
-      const { x: sx, y: sy, z: sz } = edges.scale;
-      const a = project(x + sx * vertices.getX(index), y + sy * vertices.getY(index), z + sz * vertices.getZ(index));
-      const b = project(x + sx * vertices.getX(index + 1), y + sy * vertices.getY(index + 1), z + sz * vertices.getZ(index + 1));
-      if (!a || !b) continue;
-      ctx.moveTo(a.x, a.y);
-      ctx.lineTo(b.x, b.y);
-    }
-    ctx.strokeStyle = `#${(edges.material as LineBasicMaterial).color.getHexString()}`;
-    ctx.lineWidth = 1.3;
-    ctx.stroke();
-    if (metrics) metrics.drawCalls++;
-  }
-}
-
-function isPoint(point: ScreenPoint | null): point is ScreenPoint { return point !== null; }
-const shadedTileOrigin = { tileX: 1, tileY: 1 };
-
-function polygon(ctx: CanvasRenderingContext2D, points: ScreenPoint[]) {
-  ctx.beginPath();
-  ctx.moveTo(points[0].x, points[0].y);
-  for (const point of points.slice(1)) ctx.lineTo(point.x, point.y);
-  ctx.closePath();
-}
-
-function drawProjectedQuad(ctx: CanvasRenderingContext2D, source: HTMLCanvasElement, points: ScreenPoint[], pixels: Vector2[], smooth: boolean,
-  metrics?: CanvasRenderMetrics, overlap = !smooth, spriteSize?: number, tileX = 0, tileY = 0) {
-  // A collapsed UV span samples a single texel column or row. Canvas needs a nonzero area.
-  const flatX = pixels.every(pixel => Math.abs(pixel.x - pixels[0].x) < 1e-6);
-  const flatY = pixels.every(pixel => Math.abs(pixel.y - pixels[0].y) < 1e-6);
-  if (flatX || flatY) {
-    const x = Math.floor(pixels[0].x) + 0.25;
-    const y = Math.floor(pixels[0].y) + 0.25;
-    const xAcross = flatY || Math.abs(pixels[1].y - pixels[0].y) < 1e-6;
-    const yAcross = !flatX && Math.abs(pixels[1].x - pixels[0].x) < 1e-6;
-    pixels.forEach((pixel, i) => {
-      const across = i === 1 || i === 2;
-      if (flatX) pixel.x = x + 0.5 * Number(xAcross ? across : i >= 2);
-      if (flatY) pixel.y = y + 0.5 * Number(yAcross ? across : i >= 2);
-    });
-  }
-  drawTriangle(ctx, source, [points[0], points[1], points[2]], [pixels[0], pixels[1], pixels[2]], smooth, metrics, overlap, spriteSize, tileX, tileY);
-  drawTriangle(ctx, source, [points[0], points[2], points[3]], [pixels[0], pixels[2], pixels[3]], smooth, metrics, overlap, spriteSize, tileX, tileY);
-}
-
-function drawTriangle(ctx: CanvasRenderingContext2D, source: HTMLCanvasElement, points: ScreenPoint[], pixels: Vector2[], smooth: boolean,
-  metrics: CanvasRenderMetrics | undefined, overlap: boolean, spriteSize: number | undefined, tileX: number, tileY: number) {
-  const [p0, p1, p2] = points;
-  const [uv0, uv1, uv2] = pixels;
-  const du1 = uv1.x - uv0.x;
-  const dv1 = uv1.y - uv0.y;
-  const du2 = uv2.x - uv0.x;
-  const dv2 = uv2.y - uv0.y;
-  const determinant = du1 * dv2 - du2 * dv1;
-  if (Math.abs(determinant) < 1e-6) return;
-  const dx1 = p1.x - p0.x;
-  const dx2 = p2.x - p0.x;
-  const dy1 = p1.y - p0.y;
-  const dy2 = p2.y - p0.y;
-  const a = (dx1 * dv2 - dx2 * dv1) / determinant;
-  const c = (dx2 * du1 - dx1 * du2) / determinant;
-  const b = (dy1 * dv2 - dy2 * dv1) / determinant;
-  const d = (dy2 * du1 - dy1 * du2) / determinant;
-  // Restrict sampling to the tile and its own one-texel gutter, even on rotated UV edges.
-  const gutter = spriteSize === undefined ? 0 : 1;
-  const minimum = -gutter;
-  const sx = Math.max(minimum, Math.floor(Math.min(uv0.x, uv1.x, uv2.x) - 1));
-  const sy = Math.max(minimum, Math.floor(Math.min(uv0.y, uv1.y, uv2.y) - 1));
-  const tile = spriteSize === undefined ? source : { width: spriteSize + gutter, height: spriteSize + gutter };
-  const sw = Math.min(tile.width, Math.ceil(Math.max(uv0.x, uv1.x, uv2.x) + 1)) - sx;
-  const sh = Math.min(tile.height, Math.ceil(Math.max(uv0.y, uv1.y, uv2.y) + 1)) - sy;
-  if (sw <= 0 || sh <= 0) return;
-  ctx.save();
-  // Overlap the antialiased edges by a fraction of a pixel to keep adjoining faces seamless.
-  const centerX = (p0.x + p1.x + p2.x) / 3;
-  const centerY = (p0.y + p1.y + p2.y) / 3;
-  polygon(ctx, overlap ? points.map((point) => {
-    const dx = point.x - centerX;
-    const dy = point.y - centerY;
-    const overlap = 0.85 / Math.max(0.1, Math.hypot(dx, dy));
-    return { ...point, x: point.x + dx * overlap, y: point.y + dy * overlap };
-  }) : points);
-  ctx.clip();
-  ctx.transform(a, b, c, d, p0.x - a * (uv0.x - sx) - c * (uv0.y - sy), p0.y - b * (uv0.x - sx) - d * (uv0.y - sy));
-  ctx.imageSmoothingEnabled = smooth;
-  ctx.drawImage(source, tileX + sx, tileY + sy, sw, sh, 0, 0, sw, sh);
-  if (metrics) metrics.drawCalls++;
-  ctx.restore();
 }

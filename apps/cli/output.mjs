@@ -15,13 +15,17 @@ export async function publishDirectory(path, fill) {
   } finally { await rm(temp, { recursive: true, force: true }); }
 }
 
-export async function publishFile(path, write) {
+export async function publishFile(path, write, { signal, beforePublish } = {}) {
+  signal?.throwIfAborted();
   const target = resolve(path);
   await mkdir(dirname(target), { recursive: true });
   const temp = await mkdtemp(target + ".tmp-");
   try {
     const file = join(temp, "output");
-    await write(file);
+    const result = await write(file);
+    await beforePublish?.();
+    signal?.throwIfAborted();
     await link(file, target);
+    return result;
   } finally { await rm(temp, { recursive: true, force: true }); }
 }

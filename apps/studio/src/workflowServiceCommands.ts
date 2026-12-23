@@ -1,4 +1,4 @@
-import { SceneOverlay, type SceneHistory } from "../../../packages/core/src/index.ts";
+import type { SceneHistory } from "../../../packages/core/src/index.ts";
 import { runInspectionVerdict, workflowHumanApproval, workflowRunScope } from "../../../packages/core/src/workflow.ts";
 import { replicationAcceptanceEligible, reviewReplicationBuild } from "../../../packages/core/src/workflowReplication.ts";
 import { workflowScopeMatchesShell, sameWorkflowValue } from "../../../packages/core/src/workflowScene.ts";
@@ -11,10 +11,12 @@ import { verifyReplicationReviewCandidate } from "./workflowReplicationServiceVi
 import { workflowCandidateSource, workflowShellReview } from "./workflowRunGraph.ts";
 import { requireStrictShell } from "./workflowReplicationRunPolicy.ts";
 import { isWorkflowAutomaticApproval } from "./workflowApprovalAuthority.ts";
+import { openWorkflowHistory, projectWorkflowReviewHistory, type WorkflowHistoryRead } from "./workflowHistoryRead.ts";
 
 export async function requireCommittedReplicationShell(row: ExecutionRow, project: WorkflowProject, history: SceneHistory,
-  readAuthority: () => Promise<ReplicationAuthority>) {
+  readAuthority: () => Promise<ReplicationAuthority>, signal: AbortSignal, readHistory: WorkflowHistoryRead) {
   const { run } = row;
+  const { revision } = history;
   const state = replicationState(run);
   const gate = workflowShellReview(run);
   const producer = gate && workflowCandidateSource(run, gate);
@@ -27,11 +29,12 @@ export async function requireCommittedReplicationShell(row: ExecutionRow, projec
       !workflowScopeMatchesShell(history.workflowState(), workflowRunScope(run)) || shellLock?.baseMarker !== marker || !receipt ||
       !run.checkReceipts?.some(entry => entry.nodeId === producer && entry.scopeId === receipt.scopeId &&
         sameWorkflowValue(entry.receipt, receipt))) throw error();
-  const review = verifyReplicationReviewCandidate(row, project, history);
-  const approved = new SceneOverlay(history);
-  approved.stageMove(review.position);
-  if (review.pending || !sameWorkflowValue(approved.workflowState().shellLock, shellLock) ||
-      !sameWorkflowValue(approved.workflowState().scopeLock, scopeLock)) throw error();
+  const projected = await projectWorkflowReviewHistory(row, history, project.generation, readHistory, gate);
+  const review = verifyReplicationReviewCandidate(row, project, projected);
+  if (review.pending) throw error();
+  const retained = review.position === history.version ? history.workflowState() : await readHistory(async (reader, stop) =>
+    (await openWorkflowHistory(reader, stop)).workflow(review.position));
+  if (!sameWorkflowValue(retained.shellLock, shellLock) || !sameWorkflowValue(retained.scopeLock, scopeLock)) throw error();
   const { context, candidate, report } = await buildReviewContext(await readAuthority(), false);
   requireStrictShell(row, marker);
   if (acceptance.candidateId !== candidate.candidateId || acceptance.verdict !== "pass" ||
@@ -46,7 +49,9 @@ export async function requireCommittedReplicationShell(row: ExecutionRow, projec
   const checked = await reviewReplicationBuild(context, receipt, {
     critic: currentCritic(context, state), waivers: await currentWaivers(context, state),
   });
+  if (history.revision !== revision) throw error();
   if (!sameWorkflowValue(checked.receipt, receipt) || !replicationAcceptanceEligible(workflowHumanApproval(run), state.acceptance,
       candidate.candidateId, checked, report, runInspectionVerdict(run, report).eligible)) throw error();
+  signal.throwIfAborted();
   return marker;
 }

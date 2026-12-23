@@ -8,6 +8,7 @@ import { selectionSummary } from "./inspection.ts";
 import { resolveCall } from "./resolve.ts";
 import { bindCall, context, verifyCurrentScope, verifyWorkflowScope, type WorkflowBinding } from "./scope.ts";
 import type { BindingHost, DispatchContext, ModelContext, Review } from "./types.ts";
+import type { DesktopAgentEvent } from "../../projectStore/desktopAdapter.ts";
 
 export function openProviderScope(host: BindingHost, router: DispatchContext, controller: AbortController,
   profile: "general" | "reviewOnly" | "materialOnly", modelContext: ModelContext, capture: <T>(run: () => T) => T) {
@@ -42,11 +43,12 @@ export function openProviderScope(host: BindingHost, router: DispatchContext, co
   async function propose(answer: Extract<ProviderProposal, { kind: "replace-material" | "stage" }>, review?: Review) {
     verify();
     if (profile === "reviewOnly") throw new Error("复核仅允许读取。");
-    const proposal = bindCall(host, host.providerOwner, { kind: "proposal", profile, review,
-      context: { ...modelContext, selection: selectionSummary(start, call.verify().model).blockCount > 0 } }, controller.signal);
+    const proposal = { ...bindCall(host, host.providerOwner, { kind: "proposal", profile, review,
+      context: { ...modelContext, selection: selectionSummary(start, call.verify().model).blockCount > 0 } }, controller.signal),
+      desktopEvent: answer.desktopEvent };
     const request = answer.kind === "replace-material"
       ? bindProviderProposal({ fromBlockId: answer.fromBlockId, toBlockId: answer.toBlockId }, {
-        opId: crypto.randomUUID(), guards: selectionSummary(start, call.verify().model).guards,
+        opId: answer.desktopEvent?.id ?? crypto.randomUUID(), guards: selectionSummary(start, call.verify().model).guards,
       })
       : { name: answer.name, arguments: answer.args };
     if (!request) throw new Error("模型的选区预览参数无效。");
@@ -63,9 +65,9 @@ export function openWorkflowScope(host: BindingHost, router: DispatchContext, co
   const binding = { controller, session: call.session, selectionKey, contextRevision: buildContext.contextRevision };
   const currentWorkspace = () => verifyWorkflowScope(binding, buildContext.projectId, call);
 
-  async function run(name: string, args: Record<string, unknown>, signal?: AbortSignal, create = false) {
+  async function run(name: string, args: Record<string, unknown>, signal?: AbortSignal, create = false, desktopEvent?: DesktopAgentEvent) {
     currentWorkspace();
-    const invocation = bindCall(host, host.providerOwner, create ? { kind: "workflowCreate" } : intent, signal);
+    const invocation = { ...bindCall(host, host.providerOwner, create ? { kind: "workflowCreate" } : intent, signal), desktopEvent };
     const result = await dispatch(router, resolveCall(invocation, name, args));
     currentWorkspace();
     return result;
@@ -80,7 +82,7 @@ export function openWorkflowScope(host: BindingHost, router: DispatchContext, co
     allowImages, context: () => currentWorkspace().model.buildContext,
     read: run,
     call: invoke,
-    invoke: async (name, args, signal) => await run(name, args, signal) as Record<string, unknown>,
+    invoke: async (name, args, signal, desktopEvent) => await run(name, args, signal, false, desktopEvent) as Record<string, unknown>,
     create: async (args, signal) => {
       const request = wireCall(toolLeaf("workflow.create")!, args);
       return await run(request.name, request.arguments, signal, true) as Record<string, unknown>;

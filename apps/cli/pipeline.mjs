@@ -5,12 +5,15 @@ import { evaluateInspection, inspectionRules } from "../../packages/core/src/wor
 import { compileWorkflowBatch, materializeWorkflowBlocks } from "@voxel/workflow-kernel/workflowCandidateBatch";
 import { inspectWorkflowCandidate } from "@voxel/workflow-kernel/workflowInspection";
 import { compileNodeJob } from "./compiler.mjs";
+import { withBuildHistoryPin } from "./project-v6-build.mjs";
+import { openFitoutHistory } from "./project-v6-fitout.mjs";
+import { requireWritableProject, withNodeProject } from "./project-v6.mjs";
 import { plotBounds } from "./recipe.mjs";
 import { inspectionStageContext, readWorkflowStage } from "./workflow-stages.mjs";
 
-export function structureFingerprint(blocks) {
+export function structureFingerprint(blocks, { ordered = false } = {}) {
   const hash = createHash("sha256");
-  for (const { x, y, z, state, entity } of [...blocks].sort(compareBuildPositions)) {
+  for (const { x, y, z, state, entity } of ordered ? blocks : [...blocks].sort(compareBuildPositions)) {
     hash.update(JSON.stringify([x, y, z, state, entity ? Buffer.from(entity).toString("base64") : null]) + "\n");
   }
   return hash.digest("hex");
@@ -45,10 +48,10 @@ function bindInterior(layout, baseMarker) {
     permits: (layout.permits ?? []).map(p => ({ ...p, baseMarker: p.baseMarker ?? baseMarker })) };
 }
 
-export async function buildSeed(recipe, seed, resources = {}, { timeoutMs, batchTimeoutMs } = {}) {
+async function compileSeed(recipe, seed, resources, { timeoutMs, batchTimeoutMs, signal }, history, importedTitle) {
   const { size, projectId, palette, macro, imported } = recipe;
-  let scene = validateWorkflowSceneState({ guides: macro.guides, macro, ownership: [] }, size);
-  const history = imported ? SceneHistory.fromSnapshot(imported.project.snapshot) : new SceneHistory([], [], scene);
+  const title = recipe.title + " " + seed;
+  let scene = history.workflowState();
   let blocks = history.blocks();
   let baseMarker = imported?.marker ?? "base";
   if (imported) {
@@ -69,11 +72,11 @@ export async function buildSeed(recipe, seed, resources = {}, { timeoutMs, batch
     return inspectBuild({ size }, blocks, scene, candidate, { ...policy, stage: candidateStage });
   }
   function capture(report) {
-    const project = { sourceProjectId: projectId, sourceRevision: history.version, title: recipe.title + " " + seed,
-      size, snapshot: history.exportSnapshot(), assets: imported?.project.assets ?? [] };
+    const project = { sourceProjectId: projectId, sourceRevision: history.version, title, size };
     return { project, blocks, report: { ...report, seed, projectId, revision: project.sourceRevision } };
   }
   for (const stage of recipe.stages) {
+    signal?.throwIfAborted();
     const workflow = readWorkflowStage(stage.nodeId, recipe.template ?? stage.template ?? undefined);
     const interiorStage = workflow.phase === "interior";
     if (interiorStage && !scene.shellLock && !imported) {
@@ -98,7 +101,7 @@ export async function buildSeed(recipe, seed, resources = {}, { timeoutMs, batch
     candidate = await compileWorkflowBatch({ ...stage, nodeId: workflow.nodeId, scene: executionScene, shellBaseline, projectId, seed, palette, baseMarker,
       baseGeneration: history.version, engine: "scoped_v2", phase: workflow.phase,
       scope: { size, projectBounds: plotBounds(size), writeRange: null, blocks, blockCatalog: resources.blockCatalog } },
-    undefined, (request, signal) => compileNodeJob(request, signal, timeoutMs), batchTimeoutMs);
+    signal, (request, signal) => compileNodeJob(request, signal, timeoutMs), batchTimeoutMs);
     if (candidate.shellConflictDiff) throw new Error("Imported shell changes require approval in Studio");
     blocks = materializeWorkflowBlocks(blocks, candidate.changes);
     scene = { ...scene, ownership: candidate.ownership };
@@ -106,7 +109,51 @@ export async function buildSeed(recipe, seed, resources = {}, { timeoutMs, batch
       exteriorPartIds = shellLockPartIds(scene.ownership, exteriorGuideIds, [...exteriorPartIds, ...candidate.affectedPartIds]);
     }
     baseMarker = candidate.candidateId;
-    history.applyWorkflow(candidate.changes, scene, { author: "agent", marker: baseMarker });
+    const titleChange = importedTitle && importedTitle !== title ? { before: importedTitle, after: title } : undefined;
+    history.applyWorkflow(candidate.changes, scene, { author: "agent", marker: baseMarker, ...(titleChange && { title: titleChange }) });
+    importedTitle = undefined;
   }
   return capture(inspect());
+}
+
+async function finishLiveBuild(result, history, legacy, signal, publish, source) {
+  if (publish) {
+    const project = { ...legacy, ...result.project, assets: legacy?.assets ?? [] };
+    await withBuildHistoryPin(project, history, signal, pin => publish(pin, result.report, source));
+    return result;
+  }
+  // In-process parity callers still consume the v1 snapshot returned by buildSeed.
+  const snapshot = history.exportSnapshot();
+  const project = { ...legacy, ...result.project, snapshot, assets: legacy?.assets ?? [] };
+  if (legacy?.recipes) {
+    const markers = new Set(snapshot.entryMeta?.map(({ meta }) => meta.marker));
+    project.recipes = legacy.recipes.filter(({ marker }) => markers.has(marker));
+  }
+  return { ...result, project };
+}
+
+export async function buildSeed(recipe, seed, resources = {}, limits = {}) {
+  const { signal, publish } = limits;
+  const { imported, size, macro } = recipe;
+  if (!imported) {
+    const scene = validateWorkflowSceneState({ guides: macro.guides, macro, ownership: [] }, size);
+    const history = new SceneHistory([], [], scene);
+    const result = await compileSeed(recipe, seed, resources, limits, history);
+    return finishLiveBuild(result, history, undefined, signal, publish);
+  }
+  function checkReceipt({ sha256 }) {
+    if (imported.marker !== "macro:" + sha256) throw new Error("Imported project SHA-256 changed after recipe loading");
+  }
+  return withNodeProject(imported.path, { signal, checkReceipt }, async (opened, source) => {
+    requireWritableProject(opened);
+    if (opened.version === 5) {
+      const history = SceneHistory.fromSnapshot(opened.project.snapshot);
+      const result = await compileSeed(recipe, seed, resources, limits, history, opened.project.title);
+      return finishLiveBuild(result, history, opened.project, signal, publish, source);
+    }
+    const history = await openFitoutHistory(opened, recipe.title + " " + seed, signal);
+    const result = await compileSeed(recipe, seed, resources, limits, history);
+    if (publish) await history.withPin(result.project, pin => publish(pin, result.report, source));
+    return result;
+  });
 }
