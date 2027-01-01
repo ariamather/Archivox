@@ -283,6 +283,12 @@ export function ProjectDialogs({ state, library, libraryState, site, session, ed
               <small>{worldHandoff}</small>
             </span>
           </button>
+          <button type="button" disabled={toolsDisabled} onClick={() => exportFile("zip", "void")}><Icon name="download" />
+            <span>Java 1.20.1 虚空世界 {getNativeBridge() ? "（新目录）" : "(.zip)"}
+              <small>无地形，支持最高 384 格。</small>
+              <small>{worldHandoff}</small>
+            </span>
+          </button>
           {([["nbt","Java 结构 / Create 蓝图"],["litematic","Litematica 蓝图"],["blueprint","Structurize 装饰蓝图"],["mcfunction","Java 放置函数"],["mcstructure","基岩版结构"],["mcpack","基岩版行为包"],["json","genMC 建筑"]] as const).map(([format,label]) =>
             <button type="button" key={format} disabled={toolsDisabled} onClick={() => exportFile(format)}><Icon name="download" /><span>{label} (.{format})</span></button>)}
         </div>

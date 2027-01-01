@@ -248,12 +248,12 @@ function readWorldPages(root: ScenePageRoot) {
 }
 
 export async function streamWorldDirectory(title: string, root: ScenePageRoot, front: keyof typeof worldFront,
-  signal: AbortSignal, boundary: FileSaveBoundary) {
+  signal: AbortSignal, boundary: FileSaveBoundary, preset: FlatWorldSpec["preset"] = "auto") {
   const out = await openDesktopWorldDirectory(worldNameStem(title), signal);
   if (!out) return null;
   const page = readWorldPages(root), write = worldDirectoryRequests(out);
   try {
-    const reply = await runFileTask({ kind: "encode-world", title, token: root.token, front: worldFront[front],
+    const reply = await runFileTask({ kind: "encode-world", title, preset, token: root.token, front: worldFront[front],
       delivery: { kind: "directory" } }, [], signal, request => {
         if (request.op === "world-page") return page();
         if (request.op === "world-file" || request.op === "world-region" ||

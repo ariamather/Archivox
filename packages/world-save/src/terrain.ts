@@ -3,7 +3,7 @@ import type { Position } from "../../core/src/index.ts";
 
 export const MIN_Y = -64;
 export const MAX_Y = 319;
-export type FlatPreset = "raised63" | "classic";
+export type FlatPreset = "raised63" | "classic" | "void";
 const raisedStone = 124;
 const classicLayers = [
   { block: "minecraft:bedrock", height: 1 },
@@ -25,7 +25,7 @@ export function worldHeightError(metric: "height" | "minY" | "maxY", actual: num
 }
 
 function checkPreset(preset: FlatPreset) {
-  if (preset !== "raised63" && preset !== "classic") throw new Error(`Unknown flat preset: ${preset}`);
+  if (preset !== "raised63" && preset !== "classic" && preset !== "void") throw new Error(`Unknown flat preset: ${preset}`);
 }
 
 /** Select one preset for the entire save using the height of each occupied box. */
@@ -37,17 +37,18 @@ export function resolveFlatPreset(requested: FlatPreset | "auto", heights: reado
     if (!Number.isInteger(height) || height < 1) throw new Error(`Invalid stamp height: ${height}`);
     tallest = Math.max(tallest, height);
   }
-  const limit = requested === "raised63" ? raisedHeight : classicHeight;
+  const limit = requested === "void" ? MAX_Y - MIN_Y + 1 : requested === "raised63" ? raisedHeight : classicHeight;
   if (tallest > limit) throw worldHeightError("height", tallest, limit);
   return requested === "auto" ? (tallest <= raisedHeight ? "raised63" : "classic") : requested;
 }
 
 export function flatTerrain(preset: FlatPreset = "raised63") {
   checkPreset(preset);
-  const layers = classicLayers.map(layer => ({ ...layer }));
+  // An explicit air layer keeps newly generated chunks empty as well.
+  const layers = preset === "void" ? [{ block: AIR, height: 1 }] : classicLayers.map(layer => ({ ...layer }));
   if (preset === "raised63") layers.splice(1, 0, { block: "minecraft:stone", height: raisedStone });
   const column: string[] = layers.flatMap(({ block, height }) => Array<string>(height).fill(block));
-  const baseY = MIN_Y + column.length;
+  const baseY = preset === "void" ? MIN_Y : MIN_Y + column.length;
   while (column.length < MAX_Y - MIN_Y + 1) column.push(AIR);
   return { layers, column, baseY };
 }

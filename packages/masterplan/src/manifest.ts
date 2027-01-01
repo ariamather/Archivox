@@ -66,7 +66,7 @@ export interface SiteStyle {
 export type Role = "surface" | "fill" | "wall" | "edge";
 export type Kit = { id: string; roles: Partial<Record<Role, string>> };
 export type TerrainBase =
-  | { kind: "flat"; preset: "auto" | "classic" | "raised63" }
+  | { kind: "flat"; preset: "auto" | "classic" | "raised63" | "void" }
   | { kind: "heightfield"; asset: Hash; origin: [number, number]; baseY: number; skirt: number }
   | { kind: "world-target" };
 export type TerrainOp = { id: string; kind: "parcel-grade"; parcelId: string };
@@ -147,7 +147,7 @@ function checkTerrainBase(terrain: TerrainDesign) {
     fields(base,"kind");
   } else {
     fields(base,"kind preset");
-    if (base.kind !== "flat" || !["auto","classic","raised63"].includes(base.preset)) throw new Error("Unsupported terrain base");
+    if (base.kind !== "flat" || !["auto","classic","raised63","void"].includes(base.preset)) throw new Error("Unsupported terrain base");
   }
 }
 
