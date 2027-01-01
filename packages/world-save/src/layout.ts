@@ -3,7 +3,7 @@ import { historyToken } from "../../core/src/historySteps.ts";
 import { SCENE_PAGE_VOLUME } from "@voxel/core/renderProtocol";
 import { blockState, stateParts } from "@voxel-studio/schematic/nbt";
 import { javaBlockState } from "../../schematic/src/java-catalog.ts";
-import { MAX_Y, worldHeightError } from "./terrain.ts";
+import { MAX_Y, MIN_Y, worldHeightError } from "./terrain.ts";
 
 interface StampMetadata {
   id: string;
@@ -218,16 +218,17 @@ export function place(position: Position, local: Position, world: Position): Pos
   return { x: position.x - local.x + world.x, y: position.y - local.y + world.y, z: position.z - local.z + world.z };
 }
 
-export function layout(measured: readonly MeasuredStamp[], baseY: number, signal?: AbortSignal) {
+export function layout(measured: readonly MeasuredStamp[], baseY: number, signal?: AbortSignal, minimumY = baseY) {
   const origins = pack(measured, baseY);
   const plots = measured.map(({ stamp, root, sourceBounds }) => {
     const { id, front, anchor } = stamp;
     const local = sourceBounds.min;
     const min = anchor === undefined ? origins.get(id)! : anchoredOrigin(id, anchor, local);
     const max = place(sourceBounds.max, local, min);
-    if (min.y < baseY) throw worldHeightError("minY", min.y, baseY, id, min);
+    if (min.y < minimumY) throw worldHeightError("minY", min.y, minimumY, id, min);
     if (max.y > MAX_Y) throw worldHeightError("maxY", max.y, MAX_Y, id, max);
     const door = entrance(min, max, front);
+    door.y = Math.max(MIN_Y + 1, door.y);
     if ([min.x, min.z, max.x, max.z, door.x, door.z].some(v => !Number.isSafeInteger(v) || Math.abs(v) >= worldBorder)) {
       throw new Error(`Stamp ${id} or its entrance exceeds the Minecraft world border`);
     }

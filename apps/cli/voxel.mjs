@@ -17,7 +17,7 @@ voxel materials [--query TEXT] [--view writable|resources] [--offset N] [--limit
 voxel render <seed-dir | file.voxelproj> --out DIR [--clip-y Y,Y] [--client-jar FILE] [--mods DIR]
 voxel export <schem | litematic | nbt | mcpack> <seed-dir | file.voxelproj> --out FILE [--box tight|declared] [--air skip|clear]
 voxel export flat-world <file.voxelsite> --out PATH [--title NAME] [--seed N]
-voxel export flat-world <seed-dir | file.voxelproj> ... --out PATH [--preset auto|raised63|classic]
+voxel export flat-world <seed-dir | file.voxelproj> ... --out PATH [--preset auto|raised63|classic|void]
 voxel export voxelproj <seed-dir | file.voxelproj> --out FILE [--mode full|current]
 voxel recover-project <seed-dir | file.voxelproj> --out FILE.voxelproj
 Run any subcommand with --help or see README.md for usage and export options.`;

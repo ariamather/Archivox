@@ -416,7 +416,7 @@ export function useProjectFiles({ session, exportOptionsOpen, activate, presentI
     }
   }
 
-  function exportFile(kind: BlueprintExportFormat | "zip" = "schem") {
+  function exportFile(kind: BlueprintExportFormat | "zip" = "schem", preset: "auto" | "void" = "auto") {
     if (!project || !sessionHandle?.isCurrent() || projectActionsLocked() || exporting.current) return;
     const job = new AbortController();
     const selected = sessionHandle.readHistory();
@@ -441,14 +441,15 @@ export function useProjectFiles({ session, exportOptionsOpen, activate, presentI
         const root = project.history.pageRoot;
         if (kind === "zip") {
           const front = project.history.workflowState().macro?.front ?? "+z";
+          const title = preset === "void" ? `${project.title}-void` : project.title;
           if (getNativeBridge()) {
-            const result = await streamWorldDirectory(project.title, root, front, scope.signal, boundary);
+            const result = await streamWorldDirectory(title, root, front, scope.signal, boundary, preset);
             if (!result) return;
             await recordExport(project, { name: result.name, scope: "Java 1.20.1 新世界目录" });
             if (exporting.current?.job === job && sessionHandle.isCurrent()) setNotice(`已导出新世界目录 ${result.name}。`);
             return;
           }
-          const archive = await writeWorld(project.title, root, front, scope.signal);
+          const archive = await writeWorld(title, root, front, scope.signal, preset);
           await downloadWorldZip(archive, boundary);
           const { name, warnings, command, bytes } = archive;
           await recordExport(project, { name, warnings, command }, { kind, bytes });

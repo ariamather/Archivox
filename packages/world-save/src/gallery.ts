@@ -12,7 +12,7 @@ import { McaWorldSink, validateNewWorld } from "./mcaSink.ts";
 import type { HeightmapPredicate } from "./section.ts";
 import type { WorldSink } from "./sink.ts";
 import { abortWorld } from "./siteWorld.ts";
-import { flatTerrain, MIN_Y, resolveFlatPreset, worldHeightError, type FlatPreset } from "./terrain.ts";
+import { flatTerrain, MAX_Y, MIN_Y, resolveFlatPreset, worldHeightError, type FlatPreset } from "./terrain.ts";
 
 export interface FlatWorldSpec {
   levelName: string;
@@ -26,9 +26,9 @@ export interface FlatWorldSpec {
 
 export interface FlatPreview {
   preset: FlatPreset;
-  groundY: number;
+  groundY: number | null;
   baseY: number;
-  protectedY: { min: number; max: number };
+  protectedY: { min: number; max: number } | null;
   occupiedBlocks: number;
   spawn: WorldIndex["spawn"];
   stamps: (GalleryEntry & { sourceBounds: GalleryEntry["bounds"]; transform: StampTransform })[];
@@ -38,8 +38,9 @@ const xyz = ({ x, y, z }: Position): XYZ => [x, y, z];
 const position = ([x, y, z]: XYZ): Position => ({ x, y, z });
 const box = ({ min, max }: GalleryEntry["bounds"]) => ({ min: xyz(min), max: xyz(max) });
 
-function galleryTarget({ levelName, seed }: FlatWorldSpec): NewWorld {
-  return { kind: "new-world", id: "gallery", name: levelName, levelName, seed: typeof seed === "bigint" ? seed.toString() : "" };
+function galleryTarget({ levelName, seed, preset }: FlatWorldSpec): NewWorld {
+  return { kind: "new-world", id: "gallery", name: levelName, levelName, seed: typeof seed === "bigint" ? seed.toString() : "",
+    ...(preset === "void" && { biome: "minecraft:the_void" }) };
 }
 
 function prepareFlatWorld(spec: FlatWorldSpec, stamps: readonly StampInput[]) {
@@ -59,8 +60,10 @@ function prepareFlatWorld(spec: FlatWorldSpec, stamps: readonly StampInput[]) {
     }
     throw error;
   }
-  const { baseY } = flatTerrain(preset);
-  const plots = layout(measured, baseY, spec.signal);
+  const minimumY = flatTerrain(preset).baseY;
+  // Keep the usual viewing height unless the tallest build needs more headroom.
+  const baseY = preset === "void" ? heights.reduce((y, h) => Math.min(y, MAX_Y + 1 - h), 64) : minimumY;
+  const plots = layout(measured, baseY, spec.signal, minimumY);
   return { preset, baseY, plots, states, occupiedBlocks };
 }
 
@@ -68,8 +71,8 @@ function prepareFlatWorld(spec: FlatWorldSpec, stamps: readonly StampInput[]) {
 export function preflightFlatWorld(spec: FlatWorldSpec, stamps: readonly StampInput[]): FlatPreview {
   validateNewWorld(galleryTarget(spec));
   const { preset, baseY, plots, occupiedBlocks } = prepareFlatWorld(spec, stamps);
-  const groundY = baseY - 1;
-  return { preset, groundY, baseY, protectedY: { min: MIN_Y, max: groundY }, occupiedBlocks,
+  const groundY = preset === "void" ? null : baseY - 1;
+  return { preset, groundY, baseY, protectedY: groundY === null ? null : { min: MIN_Y, max: groundY }, occupiedBlocks,
     spawn: plots[0].entry.entrance, stamps: plots.map(({ sourceBounds, transform, entry }) => ({ ...entry, sourceBounds, transform })) };
 }
 

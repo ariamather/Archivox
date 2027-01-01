@@ -51,7 +51,7 @@ export interface FlatTerrainSource extends TerrainSource {
 }
 export interface FlatSource {
   minY: number; maxYExclusive: number;
-  preset: "classic" | "raised63";
+  preset: "classic" | "raised63" | "void";
   column: readonly string[];
 }
 
@@ -61,7 +61,7 @@ export function flatTerrainSource(input: FlatSource): FlatTerrainSource {
   const column = input.column.map(state => Object.freeze({state}));
   let topY = maxYExclusive-1;
   while (topY>=minY && column[topY-minY]?.state===AIR) topY--;
-  if (topY<minY || maxYExclusive-minY!==column.length) throw new Error("Incompatible flat source");
+  if ((topY<minY) !== (input.preset==="void") || maxYExclusive-minY!==column.length) throw new Error("Incompatible flat source");
   const samples = Object.freeze({surfaceY:topY,topY,at:(y:number) => column[y-minY] ?? air});
   return Object.freeze({kind:"flat",minY,maxYExclusive,preset:input.preset,digest:digest(input),column:() => samples,
     registry:Object.freeze({has:() => true,tags:() => []})});

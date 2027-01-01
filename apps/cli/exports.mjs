@@ -15,7 +15,7 @@ import {
 import { readJson } from "./recipe.mjs";
 
 export const blueprintFormats = ["schem", "litematic", "nbt", "mcpack"];
-const flatPresets = ["auto", "raised63", "classic"];
+const flatPresets = ["auto", "raised63", "classic", "void"];
 const fronts = { "+z": "south", "-z": "north", "+x": "east", "-x": "west" };
 
 // A report without a marker uses the legacy fingerprint, whose rows are ordered by Y, Z, then X.
